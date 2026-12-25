@@ -242,6 +242,7 @@ METRICS = {
     # Activity Center
     "ac_width": 360, "ac_header_h": 64, "ac_storage_h": 56, "ac_footer_h": 48,
     "ac_row_h_2line": 56, "ac_row_h_1line": 48, "ac_inset": 16,
+    "ac_section_h": 36, "ac_row_h_3line": 72,
     "ac_bar_w": 328, "ac_bar_h": 4,
     # Badges
     "tray_badge": 10, "tray_badge_ring": 1,

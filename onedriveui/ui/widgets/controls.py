@@ -24,8 +24,8 @@ from PySide6.QtGui import (
     QColor, QPainter, QPaintEvent, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QCheckBox, QComboBox, QLineEdit, QProxyStyle, QPushButton,
-    QRadioButton, QStyle, QStyleOption, QWidget,
+    QAbstractButton, QCheckBox, QComboBox, QLineEdit, QMenu, QProxyStyle,
+    QPushButton, QRadioButton, QStyle, QStyleOption, QWidget,
 )
 
 from onedriveui.bus import BUS
@@ -372,6 +372,20 @@ def icon_button(key: str,
     if tooltip:
         button.setToolTip(tooltip)
     return button
+
+
+def popup_menu(parent: QWidget) -> QMenu:
+    """An empty menu for one use, which deletes itself once it closes.
+
+    The sheet rounds a menu's corners, and an opaque menu window would fill them
+    in again. The compositor's own shadow would follow that square outline too.
+    """
+    menu = QMenu(parent)
+    menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint
+                        | Qt.WindowType.NoDropShadowWindowHint)
+    menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+    menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    return menu
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -890,5 +904,5 @@ __all__ = [
     "FluentRadioButton", "FluentComboBox", "ToggleSwitch",
     "FocusRingStyle", "ThemeAware",
     "paint_focus_ring", "focus_ring_bounds", "glyph_pixmap", "lerp_color",
-    "indicator_rect", "icon_button", "restyle",
+    "indicator_rect", "icon_button", "popup_menu", "restyle",
 ]

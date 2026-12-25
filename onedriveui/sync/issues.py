@@ -486,6 +486,9 @@ class IssueEngine(QObject):
         kw.setdefault("path", str(issue.rel_path) if issue else "")
         return self._via_supervisor(RecoveryAction.SHOW_IN_FOLDER, issue, **kw)
 
+    def _fix_open_file(self, issue, **kw):
+        return self._via_supervisor(RecoveryAction.OPEN_FILE, issue, **kw)
+
     def _fix_unlock_bisync(self, issue, **kw):
         return self._via_supervisor(RecoveryAction.UNLOCK_BISYNC, issue, **kw)
 
@@ -557,6 +560,7 @@ class IssueEngine(QObject):
         RecoveryAction.RECLAIM_CACHE: "_fix_reclaim_cache",
         RecoveryAction.OPEN_WEB: "_fix_open_web",
         RecoveryAction.SHOW_IN_FOLDER: "_fix_show_in_folder",
+        RecoveryAction.OPEN_FILE: "_fix_open_file",
         RecoveryAction.STOP_SYNCING_ITEM: "_fix_stop_syncing_item",
     }
 

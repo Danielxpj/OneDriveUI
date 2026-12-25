@@ -14,6 +14,7 @@ Rules:
 from __future__ import annotations
 
 import datetime as _dt
+import unicodedata
 from dataclasses import dataclass, field
 from enum import StrEnum, IntEnum  # noqa: F401  (IntEnum is part of the frozen import line)
 from typing import Any
@@ -41,6 +42,18 @@ def parse_iso(s: str | None) -> _dt.datetime | None:
         return _dt.datetime.fromisoformat(t)
     except ValueError:
         return None
+
+
+def search_key(text: str) -> str:
+    """`text` reduced to what a name search compares: no case and no accents.
+
+    SQLite's own LIKE folds ASCII only, so without this "álbum" would never find
+    "ÁLBUM", nor a name another system stored in decomposed form.
+    """
+    if text.isascii():
+        return text.lower()
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if not unicodedata.combining(c)).casefold()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -202,6 +215,37 @@ class ActivityState(StrEnum):
     INTERRUPTED = "interrupted"   # daemon restarted or job expired: outcome unknown
 
 
+#: Verbs that say nothing about whether a file reached the other side. A file
+#: whose upload failed is not fixed by being pinned, freed or shared.
+NON_SYNC_VERBS: frozenset[ActivityVerb] = frozenset({
+    ActivityVerb.PINNED, ActivityVerb.FREED, ActivityVerb.SHARED,
+})
+
+
+class ActivityFilter(StrEnum):
+    """What the Activity Center's feed is narrowed to."""
+    ALL       = "all"
+    UPLOADS   = "uploads"
+    DOWNLOADS = "downloads"
+    PROBLEMS  = "problems"   # the newest attempt on the file failed
+
+    @property
+    def verb(self) -> ActivityVerb | None:
+        """The one verb this filter keeps, or None when it keeps them all."""
+        return {ActivityFilter.UPLOADS: ActivityVerb.UPLOADED,
+                ActivityFilter.DOWNLOADS: ActivityVerb.DOWNLOADED}.get(self)
+
+
+class RowKind(StrEnum):
+    """What a row of the Activity Center's feed is."""
+    HEADER = "header"    # a section title: not selectable, no path
+    LIVE   = "live"      # moving right now
+    EVENT  = "event"     # one finished event
+    PROBLEM = "problem"  # one failure that nothing has fixed yet
+    GROUP  = "group"     # several events; opens in place
+    MEMBER = "member"    # one event inside an open group
+
+
 class IssueSeverity(StrEnum):
     BLOCKING = "blocking"   # ladder rung 5 -> SyncState.ERROR
     ERROR    = "error"      # ladder rung 15 -> SyncState.WARNING
@@ -260,6 +304,7 @@ class RecoveryAction(StrEnum):
     RECLAIM_CACHE        = "reclaim_cache"
     OPEN_WEB             = "open_web"
     SHOW_IN_FOLDER       = "show_in_folder"
+    OPEN_FILE            = "open_file"
     STOP_SYNCING_ITEM    = "stop_syncing_item"
     # The two verbs the Nautilus extension has always offered ("Always keep on
     # this device" / "Free up space"). FREE_UP_SPACE existed; its opposite did
@@ -576,6 +621,29 @@ class ActivityEvent:
     @property
     def percentage(self) -> int:
         return int(self.bytes / self.size * 100) if self.size else 0
+
+    @property
+    def settles(self) -> bool:
+        """True when this event replaces the outcome of the file's earlier ones:
+        a finished sync, or a newer failure."""
+        return (self.state in (ActivityState.DONE, ActivityState.ERROR)
+                and self.verb not in NON_SYNC_VERBS)
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityQuery:
+    """One page of activity history to read."""
+    filter: ActivityFilter = ActivityFilter.ALL
+    search: str = ""                  # part of a file or folder name, as typed
+    before_id: int | None = None      # only rows older than this one
+    limit: int = 250
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityPage:
+    """The answer to an ActivityQuery, newest first."""
+    events: tuple[ActivityEvent, ...] = ()
+    has_more: bool = False
 
 
 @dataclass(frozen=True, slots=True)

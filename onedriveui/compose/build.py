@@ -182,6 +182,9 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
                   exc_info=True)
     issues = IssueEngine(account, writer=writer)
     activity = ActivityFeed(account, writer=writer, issues=issues)
+    # The poller stores finished transfers itself; this only tells the UI.
+    stats.activity.connect(activity.publish)
+    stats.transfers_updated.connect(activity.transfers_updated)
     decisions = DecisionCenter(account, writer=writer)
     # `submit` is how hydration leaves the GUI thread. Without it the Pinner
     # ran a 4 MiB-at-a-time read of every pinned file — and the whole-drive walk

@@ -529,7 +529,7 @@ def _placeholders(state: SyncState, facts: Facts) -> dict[str, object]:
     """The format arguments this state's templates expect.
 
     The same key legitimately means different things in different templates —
-    ``{total}`` is a *file count* in "Uploading 3 of 12" and a *byte total* in
+    ``{total}`` is a *file count* in "3 of 12 files in progress" and a *byte total* in
     "252.5 GB of 1.1 TB used" — so they are built per state rather than in one
     union dict. ``strings.t()`` leaves an unmatched placeholder as literal text
     instead of raising, so getting this wrong shows ``{n}`` in the tray rather
@@ -539,8 +539,7 @@ def _placeholders(state: SyncState, facts: Facts) -> dict[str, object]:
     if state is SyncState.SYNCING:
         done = facts.transfers_active
         total = done + facts.uploads_queued
-        return {"n": facts.transferring_count, "done": done, "total": total,
-                "bytes": _human(quota.used), "size": _human(quota.total)}
+        return {"n": facts.transferring_count, "done": done, "total": total}
     if state in (SyncState.UP_TO_DATE, SyncState.INFO_NOTICE):
         return {"used": _human(quota.used), "total": _human(quota.total)}
     if state is SyncState.WARNING:

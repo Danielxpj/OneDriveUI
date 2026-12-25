@@ -42,6 +42,8 @@ from onedriveui.data import repo_sync
 from onedriveui.models import (
     AccountInfo,
     ActivityEvent,
+    ActivityPage,
+    ActivityQuery,
     ActivityState,
     ActivityVerb,
     CoreStats,
@@ -76,10 +78,14 @@ class ActivityFeed(QObject):
     Signals:
         appended: A completed :class:`~onedriveui.models.ActivityEvent`.
         updated: An in-flight one, as its byte count moves.
+        transfers_updated: What this account is moving right now, a list of
+            :class:`~onedriveui.models.TransferInfo`. The bus has the same signal
+            for every account at once, and it does not say which.
     """
 
     appended = Signal(ActivityEvent)
     updated = Signal(ActivityEvent)
+    transfers_updated = Signal(list)
 
     def __init__(
         self,
@@ -125,6 +131,22 @@ class ActivityFeed(QObject):
             if stored is not None:
                 fresh.append(stored)
         return fresh
+
+    def publish(self, events: list[ActivityEvent]) -> None:
+        """Announce finished transfers something else has already stored.
+
+        The mount's :class:`~onedriveui.rc.stats.StatsPoller` drains
+        ``core/transferred`` straight into the table. Without this an open
+        Activity Center showed each transfer leave the live list and then
+        nothing, until it was closed and opened again.
+        """
+        for event in events:
+            if event.dedupe_key:
+                if event.dedupe_key in self._seen:
+                    continue
+                self._remember(event.dedupe_key)
+            self.appended.emit(event)
+            BUS.activity_appended.emit(event)
 
     def ingest_stats(self, stats: CoreStats) -> list[ActivityEvent]:
         """Update the in-flight rows from ``core/stats.transferring[]``.
@@ -217,6 +239,15 @@ class ActivityFeed(QObject):
         """The newest rows, for the Activity Center."""
         return repo_sync.recent_activity(self.account.id, limit=limit)
 
+    def page(self, query: ActivityQuery) -> ActivityPage:
+        """One page of stored history, filtered and searched. See
+        :func:`~onedriveui.data.repo_sync.activity_page`."""
+        return repo_sync.activity_page(self.account.id, query)
+
+    def problems(self) -> list[ActivityEvent]:
+        """The failures nothing has fixed yet, one per file."""
+        return repo_sync.standing_problems(self.account.id)
+
     def for_path(self, rel_path: str, limit: int = 10) -> list[ActivityEvent]:
         """This file's history, for its properties pane."""
         return repo_sync.activity_for_path(self.account.id, rel_path, limit=limit)
@@ -243,11 +274,7 @@ class ActivityFeed(QObject):
             return None
 
         if event.dedupe_key:
-            self._seen.add(event.dedupe_key)
-            # Bounded with the table it mirrors, so a long session cannot grow
-            # this set without limit.
-            if len(self._seen) > CAP_ROWS:
-                self._seen = set(list(self._seen)[-CAP_ROWS:])
+            self._remember(event.dedupe_key)
 
         stored = _with(event, id=event_id or 0)
         self.appended.emit(stored)
@@ -256,6 +283,13 @@ class ActivityFeed(QObject):
         if stored.error and self._issues is not None:
             self._issues.ingest_transfer_error(stored)
         return stored
+
+    def _remember(self, key: str) -> None:
+        self._seen.add(key)
+        # Bounded with the table it mirrors, so a long session cannot grow
+        # this set without limit.
+        if len(self._seen) > CAP_ROWS:
+            self._seen = set(list(self._seen)[-CAP_ROWS:])
 
     def _as_inflight(self, transfer: TransferInfo) -> ActivityEvent:
         existing = self._inflight.get(transfer.name)

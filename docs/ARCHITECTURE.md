@@ -587,7 +587,9 @@ the tick.
 
 **Rungs 13–15 matter.** While transfers are in flight *with* unresolved errors the state is `SYNCING` and the
 error banner renders *below* the status line — exactly what Windows shows ("Syncing N files" plus a
-persistent "Sync issues" banner). `WARNING` only becomes the headline once transfer quiesces.
+persistent "Sync issues" banner). That banner belongs to `ui/activity_center.py`, not to
+`ui/notices.py`: its count moves while the state does not, and its button opens the window's own list of
+problems. `WARNING` only becomes the headline once transfer quiesces.
 
 ### 6.4 Hysteresis
 
@@ -902,12 +904,14 @@ file it came from.
 | `onedriveui/ui/widgets/controls.py` | 11 | The Windows 11 `ToggleSwitch` (40×20 track, 12 px knob, 0→20 travel, 14 px hover, 17×14 press, 83 ms, KeySpline `0,0,0,1` — **not** the legacy Windows 10 44×20/10 px template), the four button variants, the line edit with its 2 px focused accent underline, the two-tone focus-ring proxy style | `ToggleSwitch`, `FluentButton`, `FluentLineEdit`, `FocusRingStyle`, `restyle()` |
 | `onedriveui/ui/widgets/indicators.py` | 11 | `ProgressRing` (4 px stroke; arc angles in 1/16°, 0 = 3 o'clock, sweep clockwise from 12 with start `90*16` and a **negative** span), `FluentProgressBar` (3 px fill over a **1 px** track — intentional), `StorageBar`, `Avatar`, status-badge painter | `ProgressRing`, `FluentProgressBar`, `StorageBar`, `Avatar`, `paint_status_badge()` |
 | `onedriveui/ui/widgets/containers.py` | 11 | `SettingsCard` (min-height 68, padding 16, 20 px icon + 20 px gap, 12 px description), `SettingsExpander` (header `16,16,4,16`; children `58,8,44,8`), `InfoBar`, `ContentDialog` with reserved shadow margin | `SettingsCard`, `SettingsExpander`, `SectionHeading`, `InfoBar`, `ContentDialog`, `drop_shadow()` |
-| `onedriveui/ui/widgets/lists.py` | 11 | The 56/48 px activity delegate; `sizeHint` returns **width 0** (returning `option.rect.width()` creates a feedback loop with the vertical scrollbar and a phantom horizontal one **[V]**). Re-exports `folder_tree` | `ActivityDelegate`, `ActivityListView` |
+| `onedriveui/ui/widgets/lists.py` | 11 | The 56/48 px activity delegate, and with `sections=True` the feed's headers, groups and problem rows; `sizeHint` returns **width 0** (returning `option.rect.width()` creates a feedback loop with the vertical scrollbar and a phantom horizontal one **[V]**). Re-exports `folder_tree` | `ActivityDelegate`, `ActivityListView` |
+| `onedriveui/ui/widgets/feed.py` | 12 | What surrounds a feed: the filter tabs with their count, and the empty state | `FilterBar`, `EmptyState` |
 | `onedriveui/ui/widgets/folder_tree.py` | 11 | The tri-state folder tree with both-direction propagation and a re-entrancy guard | `FolderTree`, `TriStateItem`, `rel_path_of()` |
 | `onedriveui/ui/widgets/chrome.py` | 11 | `NavigationView` pane (320/48, 36 px items, 3×16 r2 indicator), `SearchBox`, `StatusGlyph` | `NavigationView`, `SearchBox`, `StatusGlyph` |
 | `onedriveui/ui/tray.py` | 12 | One SNI item per account; 10 named icons; the 125 ms spinner; two-line tooltip; a **label-only** DBusMenu rebuilt on state change, with the vault reflow quirk | `Tray`: `show()`, `set_state()`, `set_tooltip()`, `hide()`, `build_menu()`; signal `activated`; `ensure_tray_available()` |
-| `onedriveui/ui/activity_center.py` | 12 | The 360 px normal top-level window: header 64 (account name always visible), storage 56, banner, activity list, footer 48 | `ActivityCenter`: `open_()`, `refresh()`, `set_state()`, `set_banner()` |
-| `onedriveui/ui/activity_model.py` | 12 | `QAbstractListModel` merging live `transferring[]` rows with persisted history, deduped by `dedupe_key` | `ActivityModel`: `set_live()`, `set_history()`; `ROLE_*` |
+| `onedriveui/ui/activity_center.py` | 12 | The 360 px normal top-level window: header 64 (account name always visible), storage 56, banner, activity feed, footer 48. The only place the feed's actions leave through `Supervisor.do()` | `ActivityCenter`: `open_()`, `refresh()`, `set_state()`, `set_banner()`, `feed()` |
+| `onedriveui/ui/activity_feed.py` | 12 | Search, filters, the list and each row's menu; keeps the scroll position and the selection while rows change | `ActivityFeedView`: `menu_for()`, `show_problems()` |
+| `onedriveui/ui/activity_model.py` | 12 | `QAbstractListModel` merging live `transferring[]` rows with persisted history, deduped by `dedupe_key`; with `sections=True` also day headers, collapsed bursts, filters, search and paging | `ActivityModel`: `set_live()`, `reload()`, `set_filter()`, `set_search()`; `ROLE_*` |
 | `onedriveui/ui/notices.py` | 12 | The single place that turns a state/latch/event into the right toast and the right banner, honouring the Notifications settings, and routes every action button back onto the bus | `NoticeRouter`: `on_state_changed()`, `on_event()`, `banner_for()`, `handle_action()` |
 | `onedriveui/ui/filebrowser.py` | 12 | In-app virtualised tree over the mount with a real Status column and the same context actions as the Nautilus submenu | `FileBrowser`: `navigate()`, `search()`, `context_menu()`; `MountFsModel` |
 | `onedriveui/ui/settings_window.py` | 13 | 1024×720 decorated `QMainWindow`; the four verbatim nav items; immediate-apply; deep-link navigation from toasts | `SettingsWindow`: `open_page()`, `register_page()`; `NAV_ITEMS` |
@@ -1430,7 +1434,7 @@ widget or service in order to be notified; everything goes through the bus. Full
 |---|---|---|---|
 | `facts_updated` | `Facts` | `sync/facts.py` | `sync/supervisor.py` |
 | `state_changed` | `SyncState` (old), `SyncState` (new), `Facts` | `sync/supervisor.py` | `ui/tray.py`, `ui/activity_center.py`, `ui/notices.py`, `platform/ipc.py` |
-| `transfers_updated` | `list[TransferInfo]` | `rc/stats.py` | `ui/activity_model.py`, `ui/activity_center.py` |
+| `transfers_updated` | `list[TransferInfo]` | `rc/stats.py` | `ui/activity_model.py` without a feed. It does not say which account, so a window follows `ActivityFeed.transfers_updated` of its own account instead |
 | `activity_appended` | `ActivityEvent` | `sync/activity.py` | `ui/activity_model.py` |
 | `activity_updated` | `ActivityEvent` | `sync/activity.py` | `ui/activity_model.py` |
 | `quota_updated` | `QuotaInfo` | `sync/quota.py` | `ui/activity_center.py`, as a prompt to read its own account's quota |

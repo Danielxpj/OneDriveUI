@@ -26,11 +26,15 @@ drawn: `ActivityRow.error_text` is user-worded copy the caller resolved.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Sequence
 
 from PySide6.QtCore import (
-    QModelIndex, QPersistentModelIndex, QRectF, QSize, Qt, Signal,
+    QModelIndex, QPersistentModelIndex, QPoint, QRectF, QSize, Qt, Signal,
 )
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor, QContextMenuEvent, QFocusEvent, QFontMetricsF, QKeyEvent, QKeySequence,
+    QMouseEvent, QPainter, QPen, QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView, QListView, QStyle, QStyleOptionViewItem,
     QStyledItemDelegate, QWidget,
@@ -38,7 +42,7 @@ from PySide6.QtWidgets import (
 
 from onedriveui.bus import BUS
 from onedriveui.models import (
-    ActivityEvent, ActivityState, ActivityVerb, FileState,
+    ActivityEvent, ActivityState, ActivityVerb, FileState, RowKind,
 )
 from onedriveui.strings import FILE_STATE_LABEL, VERB_LABEL, issue_title
 from onedriveui.ui import fonts, icons, theme
@@ -85,12 +89,33 @@ CHIP_GAP: int = SPACING["s"]
 #: Punctuation, not copy — every word in that line is passed in by the caller.
 SUBTITLE_SEPARATOR: str = " · "
 
+#: The feed: a list whose model answers `KIND_ROLE`. Its rows are quieter than the
+#: plain ones — a smaller, secondary glyph in the same 32 px slot — because there
+#: are hundreds of them, and the file names are what the eye should land on.
+FEED_ICON: int = SPACING["xxl"]                 # 24
+MEMBER_ICON: int = SPACING["xl"]                # 20
+#: A row inside an open group starts where the group's own text does.
+MEMBER_INDENT: int = ROW_ICON + ROW_ICON_GAP    # 44
+CHEVRON: int = SPACING["l"]                     # 16
+#: Row height by kind. Every other row is a full two-line one.
+SECTION_H: int = METRICS["ac_section_h"]        # 36
+KIND_H: dict[RowKind, int] = {
+    RowKind.HEADER: SECTION_H,
+    RowKind.MEMBER: ROW_H_COMPACT,
+    # What went wrong gets a line of its own.
+    RowKind.PROBLEM: METRICS["ac_row_h_3line"],  # 72
+}
+
 #: The type-ramp roles a row draws with.
 ROLE_PRIMARY: str = "body"
 ROLE_SECONDARY: str = "caption"
 
 #: A row's whole payload. `QStandardItemModel`-based callers set this one role.
 ROW_ROLE: int = int(Qt.ItemDataRole.UserRole) + 1
+#: The row's `RowKind`, for a model that has sections and groups. None elsewhere.
+KIND_ROLE: int = int(Qt.ItemDataRole.UserRole) + 6
+#: True while a group shows its members.
+EXPANDED_ROLE: int = int(Qt.ItemDataRole.UserRole) + 7
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -124,7 +149,9 @@ FILE_STATE_FOR_ACTIVITY: dict[ActivityState, FileState] = {
 
 _GLYPH_FOLDER = "folder"
 _GLYPH_FILE = "file"
-for _key in (_GLYPH_FOLDER, _GLYPH_FILE):
+_GLYPH_OPEN = "chevron_up"
+_GLYPH_CLOSED = "chevron_down"
+for _key in (_GLYPH_FOLDER, _GLYPH_FILE, _GLYPH_OPEN, _GLYPH_CLOSED):
     icons.glyph_stem(_key)                  # raises KeyError on an unknown key
 del _key
 
@@ -176,6 +203,8 @@ class ActivityRow:
         error_text: User-worded copy from `strings`. **Never** a raw error.
         progress: 0.0 … 1.0 for a determinate bar; negative for no bar at all.
         subtitle: Overrides the composed second line outright.
+        trailing_text: A short fact at the end of the first line of a feed row:
+            the time, or how far a transfer is.
     """
 
     name: str = ""
@@ -190,6 +219,7 @@ class ActivityRow:
     error_text: str = ""
     progress: float = -1.0
     subtitle: str = ""
+    trailing_text: str = ""
 
     # ── derived ──────────────────────────────────────────────────────────
     def glyph_key(self) -> str:
@@ -270,6 +300,19 @@ class ActivityRow:
             rate_text=rate_text, eta_text=eta_text, error_text=error_text,
             progress=progress,
         )
+
+
+#: `KIND_H` as size hints, by the plain string Qt turns a kind into.
+_KIND_SIZE: dict[str, QSize] = {
+    str(kind): QSize(0, KIND_H.get(kind, ROW_H)) for kind in RowKind
+}
+
+
+def kind_of(index: QModelIndex | QPersistentModelIndex) -> RowKind | None:
+    """What a row is, or None in a list without sections. Qt hands a `StrEnum`
+    back as a plain string, which ``is`` would never match."""
+    value = index.data(KIND_ROLE)
+    return RowKind(value) if value else None
 
 
 def status_colour(state: FileState, *, surface: Surface = "layer") -> str:
@@ -384,11 +427,15 @@ class ActivityDelegate(QStyledItemDelegate):
                  index: QModelIndex | QPersistentModelIndex) -> QSize:
         """**Width 0.** See the module docstring: any other width grows a
         phantom horizontal scrollbar on a full-width list."""
-        return QSize(0, self.row_height())
+        # Asked of every row on every layout, so nothing is worked out twice.
+        return _KIND_SIZE.get(index.data(KIND_ROLE)) or QSize(0, self.row_height())
 
-    def text_column(self, rect: QRectF) -> tuple[float, float]:
+    def text_column(self, rect: QRectF,
+                    kind: RowKind | None = None) -> tuple[float, float]:
         """-> (x, width) of the text column inside a row rectangle."""
         left = rect.left() + ROW_INSET + ROW_ICON + ROW_ICON_GAP
+        if kind is RowKind.MEMBER:
+            left = rect.left() + ROW_INSET + MEMBER_INDENT + MEMBER_ICON + ROW_ICON_GAP
         right = rect.right() - ROW_INSET - ROW_STATUS - ROW_ICON_GAP
         return left, max(0.0, right - left)
 
@@ -417,14 +464,60 @@ class ActivityDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        self._paint_background(painter, rect, selected=selected, hovered=hovered)
-        self._paint_icon(painter, rect, row, dpr, enabled=enabled)
+        kind = kind_of(index)
+        if kind is RowKind.HEADER:
+            self._paint_header(painter, rect, row)
+            painter.restore()
+            return
 
-        left, width = self.text_column(rect)
+        self._paint_background(painter, rect, selected=selected, hovered=hovered)
+        left, width = self.text_column(rect, kind)
+        if kind is None:
+            self._paint_icon(painter, rect, row, dpr, enabled=enabled)
+        else:
+            self._paint_feed_icon(painter, rect, row, dpr, kind)
         if width > 0.0:
-            self._paint_text(painter, rect, row, left, width, enabled=enabled)
-        self._paint_status(painter, rect, row, dpr)
+            self._paint_text(painter, rect, row, left, width, enabled=enabled,
+                             feed=kind is not None,
+                             title=kind is RowKind.GROUP and row.is_dir)
+        if kind is RowKind.GROUP:
+            self._paint_chevron(painter, rect, dpr,
+                                expanded=bool(index.data(EXPANDED_ROLE)))
+        elif kind is None or row.file_state is not FileState.UNKNOWN:
+            self._paint_status(painter, rect, row, dpr)
         painter.restore()
+
+    def _paint_header(self, painter: QPainter, rect: QRectF,
+                      row: ActivityRow) -> None:
+        """A section title, sitting closer to its own rows than to the last ones."""
+        height = float(fonts.line_height(ROLE_SECONDARY))
+        painter.setFont(fonts.font(ROLE_SECONDARY))
+        painter.setPen(QColor(theme.T(_TOKEN_TEXT2, on=self._surface)))
+        painter.drawText(
+            QRectF(rect.left() + ROW_INSET, rect.bottom() - height - LINE_GAP,
+                   rect.width() - 2 * ROW_INSET, height),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            row.name)
+
+    def _paint_feed_icon(self, painter: QPainter, rect: QRectF, row: ActivityRow,
+                         dpr: float, kind: RowKind) -> None:
+        member = kind is RowKind.MEMBER
+        size = MEMBER_ICON if member else FEED_ICON
+        left = rect.left() + ROW_INSET + (MEMBER_INDENT if member
+                                          else (ROW_ICON - size) / 2.0)
+        painter.drawPixmap(
+            int(left), int(rect.center().y() - size / 2.0),
+            self._glyph(row.glyph_key(), size,
+                        theme.T(_TOKEN_TEXT2, on=self._surface), dpr))
+
+    def _paint_chevron(self, painter: QPainter, rect: QRectF, dpr: float, *,
+                       expanded: bool) -> None:
+        """What says a group opens, in the slot of the status glyph."""
+        painter.drawPixmap(
+            int(rect.right() - ROW_INSET - (ROW_STATUS + CHEVRON) / 2.0),
+            int(rect.center().y() - CHEVRON / 2.0),
+            self._glyph(_GLYPH_OPEN if expanded else _GLYPH_CLOSED, CHEVRON,
+                        theme.T(_TOKEN_TEXT2, on=self._surface), dpr))
 
     def _paint_background(self, painter: QPainter, rect: QRectF, *,
                           selected: bool, hovered: bool) -> None:
@@ -455,32 +548,58 @@ class ActivityDelegate(QStyledItemDelegate):
         )
 
     def _paint_text(self, painter: QPainter, rect: QRectF, row: ActivityRow,
-                    left: float, width: float, *, enabled: bool) -> None:
+                    left: float, width: float, *, enabled: bool,
+                    feed: bool = False, title: bool = False) -> None:
         primary_h = float(fonts.line_height(ROLE_PRIMARY))
         secondary_h = float(fonts.line_height(ROLE_SECONDARY))
         block = primary_h
         if not self._compact:
             block += LINE_GAP + secondary_h
+            if feed and row.has_error():
+                block += LINE_GAP + secondary_h
             if row.has_progress():
                 block += BAR_GAP + BAR_FILL_H
         top = rect.top() + (rect.height() - block) / 2.0
 
+        name_w = width
+        if feed and row.trailing_text:
+            trailing_w = self._fm_secondary.horizontalAdvance(row.trailing_text)
+            name_w = max(0.0, width - trailing_w - CHIP_GAP)
+            painter.setFont(fonts.font(ROLE_SECONDARY))
+            painter.setPen(QColor(theme.T(_TOKEN_TEXT2, on=self._surface)))
+            painter.drawText(
+                QRectF(left, top, width, primary_h),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                row.trailing_text)
         painter.setFont(fonts.font(ROLE_PRIMARY))
         painter.setPen(QColor(theme.T(_TOKEN_TEXT if enabled else _TOKEN_TEXT_OFF,
                                       on=self._surface)))
-        # File names elide in the MIDDLE so the extension stays readable.
+        # File names elide in the MIDDLE so the extension stays readable; a
+        # title such as "35 files uploaded" is a sentence.
         painter.drawText(
-            QRectF(left, top, width, primary_h),
+            QRectF(left, top, name_w, primary_h),
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            self._fm_primary.elidedText(row.name, Qt.TextElideMode.ElideMiddle,
-                                        int(width)),
+            self._fm_primary.elidedText(
+                row.name, Qt.TextElideMode.ElideRight if title
+                else Qt.TextElideMode.ElideMiddle, int(name_w)),
         )
         if self._compact:
             return
 
         y = top + primary_h + LINE_GAP
+        if feed and row.has_error():
+            # Its own line rather than the chip: a feed has many rows, the reason
+            # is a sentence, and the folder still has to be seen.
+            painter.setFont(fonts.font(ROLE_SECONDARY))
+            painter.setPen(QColor(theme.T(_TOKEN_CRITICAL, on=self._surface)))
+            painter.drawText(
+                QRectF(left, y, width, secondary_h),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                self._fm_secondary.elidedText(
+                    row.error_text, Qt.TextElideMode.ElideRight, int(width)))
+            y += secondary_h + LINE_GAP
         chip_w = 0.0
-        if row.has_error():
+        if row.has_error() and not feed:
             chip_w = min(width, self._chip_width(row.error_text))
             self._paint_chip(painter, QRectF(left + width - chip_w, y, chip_w,
                                              secondary_h), row.error_text)
@@ -556,6 +675,22 @@ class ActivityDelegate(QStyledItemDelegate):
 # ActivityListView
 # ═════════════════════════════════════════════════════════════════════════════
 
+#: A size hint here depends on the row alone.
+_NO_OPTION = QStyleOptionViewItem()
+#: The keys that move through a list. Each one brings the current row into view.
+_MOVE_KEYS = frozenset({
+    Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End,
+    Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+})
+#: What acts on the current row, and must not act on one that is not highlighted.
+_ACT_KEYS = frozenset({
+    Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space,
+    Qt.Key.Key_Left, Qt.Key.Key_Right,
+})
+#: Up to this many changed rows are checked one by one for a new height.
+_FEW_ROWS = 32
+
+
 class ActivityListView(QListView):
     """A `QListView` wired the way the activity delegate needs it.
 
@@ -563,26 +698,39 @@ class ActivityListView(QListView):
     `State_MouseOver` and the delegate's hover pill can never appear.
     `setUniformItemSizes(True)` lets the view skip the per-row `sizeHint`, which
     is the single largest win when the model holds thousands of rows.
+
+    With ``sections=True`` the list takes a model that answers `KIND_ROLE`: rows
+    have different heights, and a group opens on a click, Return, Space or the
+    arrow keys a tree uses.
     """
 
     #: Emitted with the index a row was activated on (double-click or Return).
+    #: Never for a group, which has :attr:`toggle_requested`.
     row_activated = Signal(object)
+    #: A group should open or close.
+    toggle_requested = Signal(object)
+    #: (index, global position) — a right click, or the Menu key.
+    menu_requested = Signal(object, object)
+    #: Ctrl+C on a row.
+    copy_requested = Signal(object)
 
     def __init__(self,
                  parent: QWidget | None = None,
                  *,
                  compact: bool = False,
-                 surface: Surface = "layer") -> None:
+                 surface: Surface = "layer",
+                 sections: bool = False) -> None:
         """
         Args:
             compact: Use the 48 px single-line row.
             surface: "layer" inside the Activity Center flyout, "base" on a page.
+            sections: The model has headers and groups.
         """
         super().__init__(parent)
         self.setObjectName(OBJ.ACTIVITY_LIST)
         self.setFrameShape(QListView.Shape.NoFrame)
         self.setMouseTracking(True)
-        self.setUniformItemSizes(True)
+        self.setUniformItemSizes(not sections)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -591,7 +739,189 @@ class ActivityListView(QListView):
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self._delegate = ActivityDelegate(self, compact=compact, surface=surface)
         self.setItemDelegate(self._delegate)
-        self.activated.connect(self.row_activated.emit)
+        self._sections = bool(sections)
+        self._double_click = False
+        self._key_press = False
+        self._spare = 0
+        self.activated.connect(self._on_activated)
+        self.clicked.connect(self._on_clicked)
+
+    # ── groups, the menu and the keyboard ────────────────────────────────
+    def _on_activated(self, index: QModelIndex) -> None:
+        if kind_of(index) is not RowKind.GROUP:
+            self.row_activated.emit(index)
+        elif self._key_press:
+            # Not for the mouse: `clicked` has that, and on a desktop that
+            # activates on a single click both arrive for the same one.
+            self.toggle_requested.emit(index)
+
+    def _on_clicked(self, index: QModelIndex) -> None:
+        # The second click of a double one would close what the first opened.
+        if kind_of(index) is RowKind.GROUP and not self._double_click:
+            self.toggle_requested.emit(index)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        self._double_click = False
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        self._double_click = True
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        index = before = self.currentIndex()
+        kind = kind_of(index)
+        copy = event.matches(QKeySequence.StandardKey.Copy)
+        if (copy or event.key() in _ACT_KEYS) and not self._is_chosen(index):
+            event.ignore()
+            return
+        if copy:
+            self.copy_requested.emit(index)
+            return
+        if kind is RowKind.GROUP:
+            expanded = bool(index.data(EXPANDED_ROLE))
+            if (event.key() == Qt.Key.Key_Space
+                    or event.key() == Qt.Key.Key_Right and not expanded
+                    or event.key() == Qt.Key.Key_Left and expanded):
+                self.toggle_requested.emit(index)
+                return
+        elif kind is RowKind.MEMBER and event.key() == Qt.Key.Key_Left:
+            row = index.row()
+            while kind_of(index) is RowKind.MEMBER and row > 0:
+                row -= 1
+                index = index.siblingAtRow(row)
+            self.setCurrentIndex(index)
+            return
+        before = QPersistentModelIndex(before)
+        self._key_press = True
+        try:
+            super().keyPressEvent(event)
+        finally:
+            self._key_press = False
+        index = self.currentIndex()
+        if not self._sections or (index == before
+                                  and event.key() not in _MOVE_KEYS):
+            return
+        self.scrollTo(index)
+        # The keys step over a header, which would leave the first one just out
+        # of sight above the first row.
+        above = index.siblingAtRow(index.row() - 1)
+        if kind_of(above) is RowKind.HEADER:
+            self.scrollTo(above)
+
+    def _is_chosen(self, index: QModelIndex) -> bool:
+        """True for a row the user can see is selected. When the current row goes
+        away Qt makes a neighbour current, which nobody chose."""
+        return index.isValid() and self.selectionModel().isSelected(index)
+
+    def moveCursor(self, action: QAbstractItemView.CursorAction,
+                   modifiers: Qt.KeyboardModifier) -> QModelIndex:
+        """Home, End and the page keys, stepping over headers.
+
+        Qt aims Home at the first row, and a page key at whatever is a page away.
+        When that is a header, which cannot be current, the key does nothing.
+        """
+        Move = QAbstractItemView.CursorAction
+        current, model = self.currentIndex(), self.model()
+        step = {Move.MoveHome: 1, Move.MoveEnd: -1,
+                Move.MovePageUp: -1, Move.MovePageDown: 1}.get(action)
+        if not self._sections or model is None or step is None:
+            return super().moveCursor(action, modifiers)
+        rows = range(model.rowCount())[::step]
+        if action in (Move.MoveHome, Move.MoveEnd) or not current.isValid():
+            return next((index for index in (model.index(row, 0) for row in rows)
+                         if kind_of(index) is not RowKind.HEADER), current)
+        box = self.visualRect(current)
+        page = self.viewport().height() - box.height()
+        target = current
+        for row in range(current.row() + step, model.rowCount() if step > 0 else -1,
+                         step):
+            index = model.index(row, 0)
+            if kind_of(index) is RowKind.HEADER:
+                continue
+            if target != current and abs(
+                    self.visualRect(index).top() - box.top()) > page:
+                break
+            target = index
+        return target
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        """Show where the keyboard is when it was the keyboard that came here.
+
+        Qt makes the first row current without selecting it, which paints nothing
+        and makes the first press of Down skip that row.
+        """
+        fresh = not self.currentIndex().isValid()
+        super().focusInEvent(event)
+        if event.reason() in (Qt.FocusReason.TabFocusReason,
+                              Qt.FocusReason.BacktabFocusReason):
+            if not self.selectionModel().hasSelection():
+                self.setCurrentIndex(self.currentIndex())
+        elif fresh and self.selectionModel() is not None:
+            self.selectionModel().clearCurrentIndex()
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        if event.reason() == QContextMenuEvent.Reason.Mouse:
+            index, where = self.indexAt(event.pos()), event.globalPos()
+        else:
+            index = self.currentIndex()
+            if not self._is_chosen(index):
+                index = QModelIndex()
+            self.scrollTo(index)
+            box = self.visualRect(index)
+            where = self.viewport().mapToGlobal(
+                QPoint(box.left() + ROW_INSET + ROW_ICON, box.center().y()))
+        if index.isValid() and kind_of(index) is not RowKind.HEADER:
+            self.menu_requested.emit(index, where)
+        event.accept()
+
+    # ── measuring ────────────────────────────────────────────────────────
+    def dataChanged(self, first: QModelIndex, last: QModelIndex,
+                    roles: Sequence[int] = ()) -> None:
+        """Repaint, and lay the list out again only when a height has changed.
+
+        `QListView` lays every row out again on any change. With sections that
+        asks each one for its height, far too much for a percentage that moves
+        several times a second.
+        """
+        if self.uniformItemSizes() or last.row() - first.row() > _FEW_ROWS or any(
+                self.visualRect(index).height()
+                != self._delegate.sizeHint(_NO_OPTION, index).height()
+                for index in map(first.siblingAtRow,
+                                 range(first.row(), last.row() + 1))):
+            super().dataChanged(first, last, list(roles))
+        else:
+            QAbstractItemView.dataChanged(self, first, last, list(roles))
+
+    def fitted_height(self, room: int) -> int:
+        """The height that shows every row, or as many whole ones as `room` holds.
+
+        Never ends on a header: a title with nothing under it looks cut off.
+        """
+        return self._fit(room)[0]
+
+    def overflows(self, room: int) -> bool:
+        """True when the rows need more than `room`."""
+        return self._fit(room)[1]
+
+    def _fit(self, room: int) -> tuple[int, bool]:
+        """-> (height of the whole rows that fit, whether some do not)."""
+        model = self.model()
+        height = best = 0
+        for row in range(model.rowCount() if model is not None else 0):
+            index = model.index(row, 0)
+            height += self._delegate.sizeHint(_NO_OPTION, index).height()
+            if height > room:
+                return best, True
+            if kind_of(index) is not RowKind.HEADER:
+                best = height
+        return best, False
+
+    def set_spare(self, height: int) -> None:
+        """Leave this much empty under the last row in view."""
+        if height != self._spare:
+            self._spare = height
+            self.setViewportMargins(0, 0, 0, height)
 
     def delegate(self) -> ActivityDelegate:
         """The row delegate, for a caller that wants to reconfigure it."""
@@ -608,13 +938,14 @@ class ActivityListView(QListView):
 
 
 __all__ = [
-    "ROW_H", "ROW_H_COMPACT", "ROW_INSET", "ROW_ICON", "ROW_ICON_GAP",
-    "ROW_STATUS", "ROW_PILL_INSET", "SELECTION_BAR_W", "SELECTION_BAR_H",
-    "SELECTION_BAR_R", "LINE_GAP", "BAR_GAP", "BAR_FILL_H", "BAR_TRACK_H",
-    "CHIP_PAD", "CHIP_GAP", "SUBTITLE_SEPARATOR",
-    "TREE_ROW_H", "TREE_INDICATOR", "CHECK_GLYPH", "CHEVRON_GLYPH",
-    "ROLE_PRIMARY", "ROLE_SECONDARY", "ROW_ROLE", "PATH_ROLE",
-    "STATUS_TOKEN", "FILE_STATE_FOR_ACTIVITY", "status_colour",
-    "ActivityRow", "ActivityDelegate", "ActivityListView",
-    "TriStateItem", "FolderTree", "rel_path_of",
+    "ROW_H", "ROW_H_COMPACT", "ROW_INSET", "ROW_ICON", "ROW_ICON_GAP", "ROW_STATUS",
+    "ROW_PILL_INSET", "SELECTION_BAR_W", "SELECTION_BAR_H", "SELECTION_BAR_R",
+    "LINE_GAP", "BAR_GAP", "BAR_FILL_H", "BAR_TRACK_H", "CHIP_PAD", "CHIP_GAP",
+    "SUBTITLE_SEPARATOR", "TREE_ROW_H", "TREE_INDICATOR", "CHECK_GLYPH",
+    "CHEVRON_GLYPH", "ROLE_PRIMARY", "ROLE_SECONDARY", "ROW_ROLE", "PATH_ROLE",
+    "KIND_ROLE", "EXPANDED_ROLE", "RowKind", "KIND_H",
+    "SECTION_H", "FEED_ICON", "MEMBER_ICON", "MEMBER_INDENT", "CHEVRON",
+    "STATUS_TOKEN", "FILE_STATE_FOR_ACTIVITY", "status_colour", "kind_of",
+    "ActivityRow", "ActivityDelegate", "ActivityListView", "TriStateItem",
+    "FolderTree", "rel_path_of",
 ]

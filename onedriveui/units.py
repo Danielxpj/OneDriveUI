@@ -33,6 +33,7 @@ from onedriveui.constants import KB, KIB
 
 __all__ = [
     "human_bytes", "human_rate", "human_duration", "eta_text", "relative_time",
+    "clock_time", "day_text",
     "kb_to_kib", "kib_to_kb", "parse_size", "format_size", "format_bwlimit",
     "format_rate", "DECIMAL_SUFFIXES", "BINARY_SUFFIXES", "SIZE_RE", "UNLIMITED",
     "MONTHS",
@@ -305,6 +306,31 @@ def relative_time(iso: str, *, now: _dt.datetime | None = None) -> str:
     if days < 14:
         return "Last week"
     return f"{when.day} {MONTHS[when.month - 1]} {when.year}"
+
+
+def clock_time(iso: str) -> str:
+    """The local wall-clock time of a stamp, ``"14:32"``, or ``""``."""
+    when = _parse_iso(iso)
+    if when is None:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=_dt.UTC)
+    return f"{when.astimezone():%H:%M}"
+
+
+def day_text(day: _dt.date, today: _dt.date) -> str:
+    """Name a calendar day for a list heading.
+
+    Returns:
+        ``"Today"``, ``"Yesterday"``, ``"24 December"``, or with the year when it
+        is not this one. A day in the future is a clock skew and reads "Today".
+    """
+    if day >= today:
+        return "Today"
+    if (today - day).days == 1:
+        return "Yesterday"
+    text = f"{day.day} {MONTHS[day.month - 1]}"
+    return text if day.year == today.year else f"{text} {day.year}"
 
 
 def _parse_iso(iso: str) -> _dt.datetime | None:

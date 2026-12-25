@@ -257,10 +257,9 @@ class NoticeCenter(QObject):
     def banner_for(self, state: SyncState, facts: Facts) -> Notice | None:
         """The banner a state calls for, or ``None``.
 
-        This is what makes rungs 13–15 legible: while files are transferring the
-        *headline* says so and the unresolved errors appear here, underneath,
-        rather than replacing it. Both facts are visible at once, which is what
-        Windows does and the only arrangement in which neither hides the other.
+        Unresolved sync issues are not here. The Activity Center shows that banner
+        itself: it carries a count, which moves while the state does not, and its
+        button leads to the window's own list of problems.
         """
         if state is SyncState.PAUSED_QUOTA:
             code = IssueCode.DISK_FULL if facts.out_of_space \
@@ -298,14 +297,6 @@ class NoticeCenter(QObject):
         if state in (SyncState.PAUSED_METERED, SyncState.PAUSED_BATTERY):
             return None          # the toast carries "Sync Anyway"; a banner too
                                  # would say the same thing twice
-
-        if facts.issues_error and state in (SyncState.SYNCING,
-                                            SyncState.PROCESSING,
-                                            SyncState.WARNING):
-            return self._notice(IssueCode.UPLOAD_FAILED, severity="warning",
-                                n=facts.issues_error, actions=(
-                                    (RecoveryAction.RETRY,
-                                     ACTION_LABEL[RecoveryAction.RETRY]),))
 
         if state is SyncState.INFO_NOTICE and facts.info_notice:
             return Notice(code=IssueCode.ORPHANED_CACHE,

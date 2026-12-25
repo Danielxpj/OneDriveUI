@@ -322,6 +322,7 @@ class RecoveryAction(StrEnum):
     RECLAIM_CACHE        = "reclaim_cache"
     OPEN_WEB             = "open_web"
     SHOW_IN_FOLDER       = "show_in_folder"
+    OPEN_FILE            = "open_file"
     STOP_SYNCING_ITEM    = "stop_syncing_item"
 
 
@@ -1477,7 +1478,7 @@ STATUS_LINE: dict[SyncState, str] = {
 }
 
 STATUS_SUB: dict[SyncState, str] = {
-    SyncState.SYNCING:         "Uploading {done} of {total} ({bytes} of {size})",  # [approx]
+    SyncState.SYNCING:         "{done} of {total} files in progress",             # [ours]
     SyncState.PAUSED_MANUAL:   "Syncing will resume in {hh}h {mm}m",               # [verbatim]
     SyncState.PAUSED_METERED:  "This PC is on a metered network",                  # [approx]
     SyncState.PAUSED_BATTERY:  "This PC is in battery saver mode",                 # [approx]
@@ -1727,6 +1728,7 @@ ACTION_LABEL: dict[RecoveryAction, str] = {
     RecoveryAction.RECLAIM_CACHE:       "Reclaim space",
     RecoveryAction.OPEN_WEB:            "View online",
     RecoveryAction.SHOW_IN_FOLDER:      "Show in folder",
+    RecoveryAction.OPEN_FILE:           "Open file",
     RecoveryAction.STOP_SYNCING_ITEM:   "Stop syncing this item",
 }
 

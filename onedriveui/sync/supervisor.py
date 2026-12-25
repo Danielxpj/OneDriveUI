@@ -923,6 +923,18 @@ class Supervisor(QObject):
             return
         desktop.show_in_folder(target)
 
+    def _do_open_file(self, *, path: str = "", **kw: Any) -> None:
+        """Open a file with the user's default application.
+
+        An online-only file is downloaded by the application reading it through
+        the mount, which is what opening it means. With nothing to open it with,
+        showing where it is beats doing nothing.
+        """
+        from onedriveui.platform import desktop
+
+        if path and not desktop.open_path(path):
+            desktop.show_in_folder(path)
+
     def _open_url(self, url: str) -> None:
         from onedriveui.platform import desktop
 
@@ -951,6 +963,7 @@ class Supervisor(QObject):
         RecoveryAction.RECLAIM_CACHE: "_do_reclaim_cache",
         RecoveryAction.OPEN_WEB: "_do_open_web",
         RecoveryAction.SHOW_IN_FOLDER: "_do_show_in_folder",
+        RecoveryAction.OPEN_FILE: "_do_open_file",
         RecoveryAction.STOP_SYNCING_ITEM: "_do_stop_syncing_item",
     }
 

@@ -53,6 +53,7 @@ from onedriveui.data import repo_files
 from onedriveui.models import AccountInfo, PauseReason, RcEndpoint, parse_iso
 from onedriveui.rc import vfs
 from onedriveui.rc.client import RC_FAILURES
+from onedriveui.strings import PAUSE_CHOICES
 
 log = logging.getLogger(__name__)
 
@@ -60,9 +61,7 @@ __all__ = ["PauseManager", "PAUSE_DURATIONS", "DEFER_HORIZON_S", "KV_KEYS"]
 
 #: The tray submenu, in Microsoft's order. ``None`` hours is "Until I resume",
 #: which has no deadline by design — the user ends it.
-PAUSE_DURATIONS: Final[tuple[tuple[int | None, str], ...]] = (
-    (2, "2 hours"), (8, "8 hours"), (24, "24 hours"), (None, "Until I resume"),
-)
+PAUSE_DURATIONS: Final[tuple[tuple[int | None, str], ...]] = PAUSE_CHOICES
 
 #: How far ahead each queued item's expiry is pushed on every enforcing tick.
 #: Deliberately *not* "until the deadline": the expiry is set absolutely, so

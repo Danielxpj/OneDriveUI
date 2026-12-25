@@ -43,6 +43,14 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 11. **El reparto de `app.py`, `config.py`, `rc/vfs.py` y `widgets/lists.py` no se ha ejecutado.** Sólo se
     ha comprobado leyendo el código. Lo primero que hay que probar es un arranque normal y un primer
     inicio completo: asistente, inicio de sesión, cuenta guardada y motor en marcha.
+12. **El Centro de actividad nuevo está sin probar en la sesión real y sus tests están desfasados.** Sólo
+    se ha dibujado con datos inventados y sin pantalla. Falta ver en GNOME Wayland dónde se abren la
+    ventana y sus menús, "Open file" a través del portal, y una ráfaga real de miles de ficheros. En
+    `tests/test_ui_activity_center.py` hay tests que esperan cinco botones en el pie, filas sin
+    encabezados y que los cambios lleguen sin `model().flush()`; en `tests/test_ui_tray.py`, dos que
+    esperan de `NoticeCenter` el aviso de errores de sincronización, que ahora pone la ventana; y
+    `tests/test_supervisor.py` cuenta 20 acciones y hay 21. El README y las capturas de `docs/` enseñan
+    la ventana anterior.
 
 ---
 
@@ -64,6 +72,14 @@ leyendo el código.
   que el montaje se reiniciará, lo que corta un momento los ficheros abiertos.
 - **Hay trabajo que bloquea la interfaz**: "Descargar todo" y "Liberar espacio" sobre toda la unidad, y
   el informe de diagnóstico. Este último, además, sólo dice en el log dónde se ha guardado.
+- **Un fallo de transferencia del montaje no crea un problema de sincronización.** `StatsPoller` lo guarda
+  en `activity`, y sale en el filtro "Problems", pero nunca llega a `IssueEngine`: ni la bandeja ni el
+  aviso lo cuentan. Conectarlo cambia el estado de la bandeja, así que hay que decidirlo.
+- **"Try again" no reintenta nada**: `IssueEngine._fix_retry()` sólo cierra el problema. Por eso las filas
+  del Centro de actividad no lo ofrecen.
+- **La cuenta de "Syncing N files" y la barra de progreso no son exactas.** `Facts.transferring_count` suma
+  una subida dos veces, porque está en `transferring[]` y en la cola de la VFS, y la barra divide lo que
+  está en marcha, no lo terminado, entre el total: con dos descargas y nada en cola sale llena.
 - **`--account X --pause` pausa todas las cuentas**: `__main__._pause()` no envía la cuenta.
 
 ---

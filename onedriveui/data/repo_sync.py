@@ -32,23 +32,26 @@ to the user; a repository does not.
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import json
 import sqlite3
 from typing import Any, Final, Iterable, Sequence
 
-from onedriveui.constants import ACTIVITY_UI_ROWS, DECISION_EXPIRY_DAYS
+from onedriveui.constants import ACTIVITY_CAP_ROWS, ACTIVITY_UI_ROWS, DECISION_EXPIRY_DAYS
 from onedriveui.data._repo import enum_or as _enum
 from onedriveui.data._repo import ro_or_default as _ro
 from onedriveui.data._repo import writer_or_default as _w
 from onedriveui.data.writer import DbWriter
 from onedriveui.models import (
-    ActivityEvent, ActivityState, ActivityVerb, ConflictInfo, Decision,
-    DecisionKind, IssueCode, IssueSeverity, RecoveryAction, RunKind, RunRecord,
-    RunVerdict, SyncIssue, utcnow_iso,
+    NON_SYNC_VERBS, ActivityEvent, ActivityFilter, ActivityPage, ActivityQuery,
+    ActivityState, ActivityVerb, ConflictInfo, Decision, DecisionKind, IssueCode,
+    IssueSeverity, RecoveryAction, RunKind, RunRecord, RunVerdict, SyncIssue,
+    search_key, utcnow_iso,
 )
 
 __all__ = [
     "append_activity", "update_activity", "recent_activity", "activity_for_path",
+    "activity_page", "standing_problems",
     "mark_inflight_interrupted",
     "raise_issue", "resolve_issue", "open_issues", "issue_counts", "mute_issue",
     "start_run", "finish_run", "last_run", "recent_runs", "set_run_offset",
@@ -317,6 +320,92 @@ def recent_activity(
     sql += " ORDER BY started_at DESC, id DESC LIMIT ?"
     params.append(int(limit))
     return [_activity_from_row(row) for row in _ro(conn).execute(sql, params)]
+
+
+#: The newest attempt on the file failed: no later row for the same path either
+#: succeeded or failed again. `ActivityEvent.settles` is the same rule in memory.
+#: The inner lookup is a range on ``ix_activity_path``, which ends in the rowid.
+_STANDS = (
+    "activity.state = 'error' AND NOT EXISTS ("
+    "SELECT 1 FROM activity later WHERE later.account_id = activity.account_id "
+    "AND later.rel_path = activity.rel_path AND later.id > activity.id "
+    "AND later.state IN ('done', 'error') AND later.verb NOT IN ("
+    + ", ".join(f"'{verb}'" for verb in sorted(NON_SYNC_VERBS)) + "))")
+
+
+@functools.lru_cache(maxsize=4_096)
+def _folder_key(folder: str) -> str:
+    return search_key(folder)
+
+
+def _path_key(rel_path: str) -> str:
+    """`search_key` of a path, folding each folder once for all its files."""
+    folder, slash, name = str(rel_path).rpartition("/")
+    return _folder_key(folder) + slash + search_key(name)
+
+
+def activity_page(
+    account_id: str,
+    query: ActivityQuery,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> ActivityPage:
+    """One page of finished activity, newest first.
+
+    Args:
+        account_id: The account.
+        query: The filter, the search text and where to continue from. Pass the
+            smallest ``id`` already held as ``before_id`` to get the next page;
+            unlike an offset, that neither repeats nor skips rows while new ones
+            are being added on top.
+        conn: A connection to read through.
+
+    Returns:
+        The page. Rows still in flight are left out: the live transfer list is
+        the only thing that knows how they are doing.
+
+    The order is the insertion order, not ``started_at``: rclone stamps rows in
+    local time and this client in UTC, so those columns do not sort as text.
+    ``+account_id`` keeps the planner off ``ix_activity_path``, which it
+    otherwise picks, sorting every row of the account to return one page.
+    """
+    where = ["+account_id = ?", "state <> ?"]
+    params: list[Any] = [account_id, str(ActivityState.INFLIGHT)]
+    if query.before_id is not None:
+        where.append("id < ?")
+        params.append(int(query.before_id))
+    if query.filter is ActivityFilter.PROBLEMS:
+        where.append(_STANDS)
+    elif query.filter.verb is not None:
+        where.append("verb = ?")
+        params.append(str(query.filter.verb))
+    db = _ro(conn)
+    text = search_key(query.search.strip())
+    if text:
+        db.create_function("path_key", 1, _path_key, deterministic=True)
+        for special in ("\\", "%", "_"):
+            text = text.replace(special, "\\" + special)
+        where.append("path_key(rel_path) LIKE ? ESCAPE '\\'")
+        params.append(f"%{text}%")
+    limit = max(1, int(query.limit))
+    params.append(limit + 1)
+    rows = db.execute(
+        f"SELECT {_ACTIVITY_COLUMNS} FROM activity WHERE {' AND '.join(where)} "
+        "ORDER BY id DESC LIMIT ?", params).fetchall()
+    return ActivityPage(
+        events=tuple(_activity_from_row(row) for row in rows[:limit]),
+        has_more=len(rows) > limit)
+
+
+def standing_problems(
+    account_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> list[ActivityEvent]:
+    """The failures nothing has fixed yet, newest first: at most one per file."""
+    return list(activity_page(
+        account_id, ActivityQuery(filter=ActivityFilter.PROBLEMS,
+                                  limit=ACTIVITY_CAP_ROWS), conn=conn).events)
 
 
 def activity_for_path(

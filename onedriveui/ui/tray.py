@@ -81,7 +81,7 @@ from onedriveui.models import (
     TrayIcon,
     VaultState,
 )
-from onedriveui.strings import MENU, t
+from onedriveui.strings import MENU, PAUSE_CHOICES, t
 from onedriveui.sync.reducer import tooltip as tooltip_for
 from onedriveui.sync.reducer import tray_for
 from onedriveui.ui import icons
@@ -295,8 +295,7 @@ class TrayItem(QObject):
             self._add(MENU.RESUME, self._resume)
         else:
             pause = self._menu.addMenu(MENU.PAUSE)
-            for hours, label in ((2, MENU.PAUSE_2H), (8, MENU.PAUSE_8H),
-                                 (24, MENU.PAUSE_24H), (None, MENU.PAUSE_UNTIL)):
+            for hours, label in PAUSE_CHOICES:
                 action = pause.addAction(label)
                 action.triggered.connect(
                     lambda _checked=False, h=hours: self._pause(h))

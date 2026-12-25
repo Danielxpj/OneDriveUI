@@ -50,7 +50,7 @@ STATUS_LINE: dict[SyncState, str] = {
 }
 
 STATUS_SUB: dict[SyncState, str] = {
-    SyncState.SYNCING:         "Uploading {done} of {total} ({bytes} of {size})",  # [approx]
+    SyncState.SYNCING:         "{done} of {total} files in progress",             # [ours]
     SyncState.PAUSED_MANUAL:   "Syncing will resume in {hh}h {mm}m",               # [verbatim]
     SyncState.PAUSED_METERED:  "This PC is on a metered network",                  # [approx]
     SyncState.PAUSED_BATTERY:  "This PC is in battery saver mode",                 # [approx]
@@ -88,6 +88,14 @@ class MENU:
     RECYCLE_BIN     = "Recycle bin"                 # [verbatim] (MC333940)
     LOCK_VAULT      = "Lock Personal Vault"         # [verbatim]
     UNLOCK_VAULT    = "Unlock Personal Vault"       # [verbatim]
+
+
+#: (hours, label) of every pause on offer, in Microsoft's order. None hours has
+#: no deadline: the user ends it.
+PAUSE_CHOICES: tuple[tuple[int | None, str], ...] = (
+    (2, MENU.PAUSE_2H), (8, MENU.PAUSE_8H), (24, MENU.PAUSE_24H),
+    (None, MENU.PAUSE_UNTIL),
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -445,6 +453,7 @@ ACTION_LABEL: dict[RecoveryAction, str] = {
     RecoveryAction.RECLAIM_CACHE:       "Reclaim space",
     RecoveryAction.OPEN_WEB:            "View online",
     RecoveryAction.SHOW_IN_FOLDER:      "Show in folder",
+    RecoveryAction.OPEN_FILE:           "Open file",
     RecoveryAction.STOP_SYNCING_ITEM:   "Stop syncing this item",
 }
 
@@ -567,6 +576,78 @@ FILE_STATE_LABEL: dict[str, str] = {
     "unknown":     "",
 }
 
+class ACTIVITY:
+    """The Activity Center's feed. All [ours]."""
+
+    IN_PROGRESS = "In progress"
+    EARLIER     = "Earlier"              # rows whose stamp cannot be read
+    ROOT_FOLDER = "OneDrive"             # a file that sits in no folder
+
+    UPLOADING   = "Uploading"
+    DOWNLOADING = "Downloading"
+    TIME_LEFT   = "{time} left"
+
+    #: By `ActivityState` value: what a row says when its verb did not happen.
+    #: "error" is one a newer attempt has replaced; one that stands says why.
+    NOT_DONE: dict[str, str] = {
+        "error":       "Failed, then tried again",
+        "cancelled":   "Cancelled",
+        "interrupted": "Interrupted",
+    }
+
+    #: By `ActivityVerb` value, for a run of rows shown as one.
+    GROUP: dict[str, str] = {
+        "uploaded": "{n} files uploaded", "downloaded": "{n} files downloaded",
+        "modified": "{n} files modified", "created": "{n} files created",
+        "deleted": "{n} files deleted",   "renamed": "{n} files renamed",
+        "moved": "{n} files moved",       "shared": "{n} files shared",
+        "restored": "{n} files restored",
+        "pinned": "{n} files kept on device",
+        "freed": "{n} files freed up",
+    }
+    #: Why a file failed, where `ISSUE_TITLE` is too long for one line of a row.
+    REASON: dict[IssueCode, str] = {
+        IssueCode.NAME_INVALID:       "The name has invalid characters",
+        IssueCode.RESERVED_NAME:      "This file name is reserved",
+        IssueCode.MALWARE_DETECTED:   "Blocked because it may be unsafe",
+        IssueCode.PERMISSION_LOST:    "You no longer have permission",
+    }
+
+    GROUP_RETRIED = "{n} files failed, then tried again"
+    SAME_FILE     = "{n} times"          # one file, repeatedly
+    EXPANDED      = "expanded"           # read out by a screen reader
+    COLLAPSED     = "collapsed"
+
+    #: By `ActivityFilter` value.
+    FILTER: dict[str, str] = {
+        "all": "All", "uploads": "Uploads", "downloads": "Downloads",
+        "problems": "Problems",
+    }
+    SEARCH       = "Search files and folders"
+    CLEAR_SEARCH = "Clear search"
+    LIST         = "Activity"            # what a screen reader calls the feed
+    FILTERS      = "Show"                # and the row of filters above it
+    HELP         = "Help"
+
+    #: The row menu's own commands; the rest is in ACTION_LABEL.
+    OPEN_FOLDER  = "Open folder"
+    COPY_PATH    = "Copy path"
+    EXPAND       = "Show all {n}"
+    COLLAPSE     = "Show less"
+
+    #: (title, detail) when there is nothing to list, by `ActivityFilter` value.
+    EMPTY: dict[str, tuple[str, str]] = {
+        "all":       ("No activity yet",
+                      "Files you add, change or open will show up here."),
+        "uploads":   ("No uploads yet", "Files you add or change will show up here."),
+        "downloads": ("No downloads yet", "Online files you open will show up here."),
+        "problems":  ("No problems", "Nothing is waiting for your attention."),
+    }
+    #: The same, for "problems" while there are issues no file here explains.
+    OTHER_ISSUES = ("No files to show",
+                    "The sync issue didn't come from a file in your activity.")
+    NO_MATCH = ("No results", "No file or folder in your activity matches “{text}”.")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Tray icon per state. The mapping lives here — beside STATUS_LINE, which the
@@ -620,6 +701,7 @@ class S:
     TOAST             = TOAST
     VERB_LABEL        = VERB_LABEL
     FILE_STATE_LABEL  = FILE_STATE_LABEL
+    ACTIVITY          = ACTIVITY
     TRAY_FOR_STATE    = TRAY_FOR_STATE
 
 

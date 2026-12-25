@@ -50,12 +50,13 @@ from __future__ import annotations
 
 import logging
 
+from pathlib import Path
 from typing import Any, Protocol, Sequence
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal, Slot
+from PySide6.QtCore import QModelIndex, QPoint, QRect, Qt, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from onedriveui import units
@@ -64,18 +65,22 @@ from onedriveui.constants import (
     ACTIVITY_CENTER_WIDTH, WEB_GET_MORE_STORAGE, WEB_RECYCLE_BIN, WEB_ROOT,
 )
 from onedriveui.models import (
-    AccountInfo, Facts, NotificationId, QuotaInfo, RecoveryAction, SyncState,
-    parse_iso,
+    PAUSED_STATES, AccountInfo, Facts, NotificationId, PauseReason, QuotaInfo,
+    RecoveryAction, SyncState, parse_iso,
 )
 from onedriveui.strings import (
-    ACTION_LABEL, DIALOG, FIRST_SYNC_BANNER, MENU, status_line, status_sub, toast,
+    ACTION_LABEL, ACTIVITY, DIALOG, FIRST_SYNC_BANNER, MENU, PAUSE_CHOICES,
+    status_line, status_sub, toast,
 )
 from onedriveui.ui import fonts, icons, motion, qss, theme
+from onedriveui.ui.activity_feed import ActivityFeedView
 from onedriveui.ui.activity_model import ActivityModel
 from onedriveui.ui.theme import METRICS, OBJ, PROP, SPACING
 from onedriveui.ui.widgets.chrome import StatusGlyph
 from onedriveui.ui.widgets.containers import InfoBar, InfoBarSeverity, ramp_label
-from onedriveui.ui.widgets.controls import ButtonVariant, FluentButton, icon_button
+from onedriveui.ui.widgets.controls import (
+    ButtonVariant, FluentButton, icon_button, popup_menu,
+)
 from onedriveui.ui.widgets.indicators import (
     Avatar, FluentProgressBar, ProgressTone, StorageBar,
 )
@@ -87,8 +92,8 @@ log = logging.getLogger(__name__)
 __all__ = [
     "StatusSource", "StatusTables", "status_format_args", "pause_remaining",
     "BANNER_TOAST", "BANNER_SEVERITY", "STATUS_ACTION", "RESUME_STATES",
-    "FIRST_SYNC_STATES", "FOOTER_COMMANDS", "ACTION_URL", "PROGRESS_TONE",
-    "ActivityCenter",
+    "NO_PAUSE_STATES", "ISSUES_BENEATH_STATES", "FIRST_SYNC_STATES", "FOOTER_COMMANDS", "ACTION_URL",
+    "PROGRESS_TONE", "ActivityCenter",
 ]
 
 
@@ -154,8 +159,7 @@ def status_format_args(state: SyncState, facts: Facts) -> dict[str, Any]:
     if state is SyncState.SYNCING:
         done = facts.transfers_active
         return {"n": facts.transferring_count, "done": done,
-                "total": done + facts.uploads_queued,
-                "bytes": used, "size": stored}
+                "total": done + facts.uploads_queued}
     if state in (SyncState.UP_TO_DATE, SyncState.INFO_NOTICE):
         return {"used": used, "total": stored}
     if state is SyncState.WARNING:
@@ -235,6 +239,13 @@ BANNER_SEVERITY: dict[SyncState, InfoBarSeverity] = {
     SyncState.PAUSED_QUOTA:    InfoBarSeverity.ERROR,
 }
 
+#: The states whose headline is about the work under way. Issues that are still
+#: open show in the banner beneath it, so that neither hides the other (rungs
+#: 13–15 of ARCHITECTURE §6).
+ISSUES_BENEATH_STATES: frozenset[SyncState] = frozenset({
+    SyncState.SYNCING, SyncState.PROCESSING,
+})
+
 #: The two states that carry the first-run reconciliation banner.
 FIRST_SYNC_STATES: frozenset[SyncState] = frozenset({
     SyncState.INITIALIZING, SyncState.PROCESSING,
@@ -262,6 +273,10 @@ STATUS_ACTION: dict[SyncState, RecoveryAction] = {
 #: Anyway" override in its own banner, which is a different thing: it suspends
 #: one policy for this session rather than clearing a pause the user asked for.
 RESUME_STATES: frozenset[SyncState] = frozenset({SyncState.PAUSED_MANUAL})
+
+#: The states with nothing to pause. A state that already offers a command has no
+#: pause button either: whatever that command fixes comes first.
+NO_PAUSE_STATES: frozenset[SyncState] = PAUSED_STATES | {SyncState.NOT_RUNNING}
 
 #: An action -> the web target it opens, for the ones that take one.
 ACTION_URL: dict[RecoveryAction, str] = {
@@ -297,11 +312,14 @@ _FLYOUT_STROKE = 1
 _GLYPH_SETTINGS = "settings"
 _GLYPH_HELP = "help"
 _GLYPH_CLOSE = "close"
+_GLYPH_PAUSE = "pause"
+#: The one banner action this window answers itself: its problems are right here.
+_VIEW_PROBLEMS = "view"
 _ROLE_STRONG = "body_strong"
 _ROLE_BODY = "body"
 _ROLE_CAPTION = "caption"
 
-for _key in (_GLYPH_SETTINGS, _GLYPH_HELP, _GLYPH_CLOSE,
+for _key in (_GLYPH_SETTINGS, _GLYPH_HELP, _GLYPH_CLOSE, _GLYPH_PAUSE,
              *(row[0] for row in FOOTER_COMMANDS)):
     icons.glyph_stem(_key)                  # raises KeyError on an unknown key
 del _key
@@ -365,20 +383,22 @@ class ActivityCenter(QWidget):
         parent: Left None in production — this is a top-level window.
     """
 
-    #: The gear, and the footer's Settings command. Navigation, not a change.
+    #: The gear. Navigation, not a change.
     settings_requested = Signal()
     #: The footer's Help command.
     help_requested = Signal()
-    #: A row was double-clicked or Return-ed. Carries its `QModelIndex`.
+    #: A row was double-clicked or Return-ed. Carries its `QModelIndex`. A group
+    #: of rows opens in place instead.
     row_activated = Signal(object)
     #: The window was dismissed (Esc, or a close).
     dismissed = Signal()
 
     #: Verbatim from `constants`: the flyout never resizes horizontally.
     WIDTH: int = ACTIVITY_CENTER_WIDTH
-    #: Content-driven between these, with the activity list taking the slack.
-    MIN_HEIGHT: int = 320
-    MAX_HEIGHT: int = 620
+    #: Content-driven between these, with the activity list taking the slack. A
+    #: small screen lowers both; see :meth:`preferred_height`.
+    MIN_HEIGHT: int = 460
+    MAX_HEIGHT: int = 720
     #: Distance from the work area's right and bottom edges when placed.
     SCREEN_INSET: int = SPACING["m"]
 
@@ -396,6 +416,8 @@ class ActivityCenter(QWidget):
     #: in whatever height it is given, and a bare 3 px box sitting 2 px under the
     #: headline reads as an underline rather than as a bar.
     PROGRESS_H: int = METRICS["progress_fill_h"] + 2 * SPACING["xs"]
+    #: How far a 32 px button starts above the line of text it belongs to.
+    BUTTON_RISE: int = (METRICS["button_h"] - fonts.line_height(_ROLE_BODY)) // 2
     #: The header avatar and the activity row's file icon.
     AVATAR: int = SPACING["xxxl"]
 
@@ -414,9 +436,7 @@ class ActivityCenter(QWidget):
         self._supervisor = supervisor
         self._quota = quota
         #: The persisted activity rows come from here. Without it the flyout
-        #: showed only whatever arrived on the bus while it happened to be open:
-        #: `ActivityModel.set_history()` existed, worked, and had no caller, so
-        #: the `activity` table was written on every transfer and never read.
+        #: shows only what arrives on the bus while it exists.
         self._activity = activity
         self._status_source: StatusSource = status or StatusTables()
         self._state = SyncState.NOT_RUNNING
@@ -424,11 +444,13 @@ class ActivityCenter(QWidget):
         self._tooltip = ""
         self._banner_override = False
         self._banner_key = ""
+        #: The automatic banner the user closed, and how many issues it counted.
+        self._dismissed: tuple[str, int] | None = None
         self._banner_actions: tuple[tuple[str, str], ...] = ()
         self._first_run: bool | None = None
         self._owns_model = model is None
         self._model = model if model is not None else ActivityModel(
-            self, account_id=account.id)
+            self, account_id=account.id, sections=True, feed=activity)
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedWidth(self.WIDTH)
@@ -452,7 +474,7 @@ class ActivityCenter(QWidget):
         body.addWidget(self._build_status())
         body.addWidget(self._build_storage())
         body.addWidget(self._build_banner_holder())
-        body.addWidget(self._build_list(), 1)
+        body.addWidget(self._build_feed(), 1)
         body.addWidget(self._build_footer())
 
         self.set_account(account)
@@ -511,25 +533,26 @@ class ActivityCenter(QWidget):
         strip.setObjectName(OBJ.STATUS_STRIP)
         strip.setMinimumHeight(self.STATUS_H)
         row = QHBoxLayout(strip)
-        row.setContentsMargins(self.INSET, self.SECTION_GAP,
+        row.setContentsMargins(self.INSET, self.SECTION_GAP - self.BUTTON_RISE,
                                self.INSET, SPACING["s"])
         row.setSpacing(self.SECTION_GAP)
 
         # The 16 px glyph is centred on the FIRST LINE, not on the block: the
         # block grows a second line and a bar, and a glyph that drifts with it
-        # stops reading as the status line's own icon.
+        # stops reading as the status line's own icon. The buttons at the other
+        # end are taller than that line, so they start BUTTON_RISE above it.
         self._glyph = StatusGlyph(strip, state=self._state, size=self.GLYPH)
         glyph_column = QVBoxLayout()
         glyph_column.setContentsMargins(0, 0, 0, 0)
         glyph_column.setSpacing(0)
         glyph_column.addSpacing(
-            max(0, (fonts.line_height(_ROLE_BODY) - self.GLYPH) // 2))
+            self.BUTTON_RISE + max(0, (fonts.line_height(_ROLE_BODY) - self.GLYPH) // 2))
         glyph_column.addWidget(self._glyph)
         glyph_column.addStretch(1)
         row.addLayout(glyph_column, 0)
 
         column = QVBoxLayout()
-        column.setContentsMargins(0, 0, 0, 0)
+        column.setContentsMargins(0, self.BUTTON_RISE, 0, 0)
         column.setSpacing(SPACING["xxs"])
         self._headline = ramp_label("", strip, role=_ROLE_BODY)
         self._subtext = QLabel("", strip)
@@ -542,12 +565,19 @@ class ActivityCenter(QWidget):
         column.addWidget(self._headline)
         column.addWidget(self._subtext)
         column.addWidget(self._progress)
+        column.addStretch(1)
         row.addLayout(column, 1)
 
         self._command = FluentButton("", strip, variant=ButtonVariant.STANDARD)
         self._command.setVisible(False)
         self._command.clicked.connect(self._on_command)
         row.addWidget(self._command, 0, Qt.AlignmentFlag.AlignTop)
+
+        self._pause = icon_button(_GLYPH_PAUSE, strip, size=self.GLYPH,
+                                  tooltip=MENU.PAUSE)
+        self._pause.setAccessibleName(MENU.PAUSE)
+        self._pause.clicked.connect(self._on_pause)
+        row.addWidget(self._pause, 0, Qt.AlignmentFlag.AlignTop)
         return strip
 
     def _build_storage(self) -> QWidget:
@@ -595,7 +625,7 @@ class ActivityCenter(QWidget):
                                close_tooltip=DIALOG.CLOSE)
         self._banner.setSizePolicy(_wrapping_policy())
         self._banner.set_closable(False)
-        self._banner.closed.connect(self.clear_banner)
+        self._banner.closed.connect(self._on_banner_closed)
         column.addWidget(self._banner)
 
         # The action buttons go on their OWN row, which is WinUI's own narrow
@@ -618,49 +648,23 @@ class ActivityCenter(QWidget):
         holder.setVisible(False)
         return holder
 
-    def _build_list(self) -> QWidget:
-        """The activity feed. Live rows first; see `activity_model`.
-
-        No section heading and no row separators: `strings.py` has no wording for
-        a heading and this package may not invent one, and Fluent lists group by
-        whitespace rather than by rules — which is what the viewport margin is.
-        """
-        self._list = ActivityListView(self._surface, surface="layer")
-        self._list.setModel(self._model)
-        self._list.setViewportMargins(0, SPACING["s"], 0, SPACING["s"])
-        self._list.row_activated.connect(self.row_activated.emit)
-        # And act on it. The signal was re-emitted and nothing listened, so
-        # double-clicking a row in the activity list did nothing at all —
-        # the one gesture every file list in every desktop responds to.
-        self._list.row_activated.connect(self._on_row_activated)
-        return self._list
-
-    def _on_row_activated(self, index: object) -> None:
-        """Reveal the file behind a double-clicked row in the file manager.
-
-        Through `do()`, like every other world-touching action here. A live
-        transfer and a persisted event name their path differently, so both are
-        asked; a row that names nothing (a daemon-restart marker, say) is simply
-        ignored rather than opening the wrong thing.
-        """
-        row = getattr(index, "row", None)
-        if not callable(row):
-            return
-        position = row()
-        source = self._model.source_at(position)
-        rel_path = getattr(source, "rel_path", "") or getattr(source, "name", "")
-        if not rel_path or self._supervisor is None:
-            return
-        from pathlib import Path as _Path
-
-        target = _Path(self._account.sync_root).expanduser() / rel_path
-        try:
-            self._supervisor.do(RecoveryAction.SHOW_IN_FOLDER, path=str(target))
-        except Exception:  # noqa: BLE001 - a refusal must not close the flyout
-            log.warning("could not reveal %s", target, exc_info=True)
+    def _build_feed(self) -> QWidget:
+        """The activity feed: search, filters and the list. See `activity_feed`."""
+        self._feed = ActivityFeedView(self._model, self._surface)
+        self._list = self._feed.list_view()
+        self._feed.row_activated.connect(self.row_activated.emit)
+        self._feed.row_activated.connect(self._on_row_activated)
+        self._feed.open_requested.connect(
+            lambda path: self._on_file(RecoveryAction.OPEN_FILE, path))
+        self._feed.reveal_requested.connect(
+            lambda path: self._on_file(RecoveryAction.SHOW_IN_FOLDER, path))
+        self._feed.copy_requested.connect(
+            lambda path: QGuiApplication.clipboard().setText(self._local(path)))
+        return self._feed
 
     def _build_footer(self) -> QWidget:
-        """Open folder / View online / Recycle bin … Settings / Help."""
+        """Open folder / View online / Recycle bin … Help. Settings is the gear in
+        the header, and only there."""
         footer = QFrame(self._surface)
         footer.setObjectName(OBJ.FOOTER)
         footer.setFixedHeight(self.FOOTER_H)
@@ -677,14 +681,12 @@ class ActivityCenter(QWidget):
             row.addWidget(button)
             self._footer_buttons.append(button)
         row.addStretch(1)
-        for glyph, tip, signal in ((_GLYPH_SETTINGS, MENU.SETTINGS,
-                                    self.settings_requested),
-                                   (_GLYPH_HELP, MENU.HELP, self.help_requested)):
-            button = icon_button(glyph, footer, size=self.GLYPH, tooltip=tip)
-            button.setAccessibleName(tip)
-            button.clicked.connect(signal.emit)
-            row.addWidget(button)
-            self._footer_buttons.append(button)
+        button = icon_button(_GLYPH_HELP, footer, size=self.GLYPH,
+                             tooltip=ACTIVITY.HELP)
+        button.setAccessibleName(ACTIVITY.HELP)
+        button.clicked.connect(self.help_requested.emit)
+        row.addWidget(button)
+        self._footer_buttons.append(button)
         return footer
 
     # ── bus ──────────────────────────────────────────────────────────────
@@ -724,6 +726,7 @@ class ActivityCenter(QWidget):
         if facts.account_id and facts.account_id != self._account.id:
             return
         self._facts = facts
+        self._feed.set_issue_count(facts.issues_error)
         if not self._banner_override:
             self._render_banner()
         self._render_status()
@@ -762,6 +765,11 @@ class ActivityCenter(QWidget):
         the fade collapses to 0 ms and the window simply appears.
         """
         was_visible = self.isVisible()
+        if not was_visible and self._dismissed is not None and (
+                self._dismissed[0] != NotificationId.SYNC_ISSUES.value):
+            # A pause's banner holds the only way to sync anyway. Closed issues
+            # stay closed: the Problems filter still counts them.
+            self._dismissed = None
         self.refresh()
         self.adjust_height()
         self.move(self.placement(anchor))
@@ -772,18 +780,21 @@ class ActivityCenter(QWidget):
             # Asking for an open flyout again is a request to bring it forward,
             # not to play its entrance a second time. Fading a window the user
             # is already looking at reads as a blink.
+            self._feed.focus_list()
             motion.fade_in(self._surface, duration="flyout")
 
     def refresh(self) -> None:
         """Re-read the supervisor, the quota and the history, then re-render."""
         self._load_history()
         snapshot = self._supervisor.snapshot()
-        if snapshot is not None:
-            self.set_state(snapshot.state, snapshot.facts)
+        # Storage first: the status strip leaves out a line that repeats it.
         if self._quota is not None:
             self._render_storage(self._quota.current())
         else:
-            self._render_storage(self._facts.quota)
+            self._render_storage((snapshot.facts if snapshot is not None
+                                  else self._facts).quota)
+        if snapshot is not None:
+            self.set_state(snapshot.state, snapshot.facts)
         self._model.refresh_times()
 
     def set_account(self, account: AccountInfo) -> None:
@@ -800,18 +811,10 @@ class ActivityCenter(QWidget):
         self._avatar.set_person(name)
 
     def _load_history(self) -> None:
-        """Fill the model from the persisted activity table.
-
-        Read on open rather than held live: the flyout is closed most of the
-        time, and re-reading a few dozen rows when it appears is cheaper than
-        keeping a subscription alive for a window nobody is looking at.
-        """
-        if self._activity is None:
-            return
-        try:
-            self._model.set_history(self._activity.recent())
-        except Exception:  # noqa: BLE001 - an empty list beats no window
-            log.warning("could not read the activity history", exc_info=True)
+        """Read what was stored since the window was last looked at. Rows, open
+        groups and the scroll position stay as they were."""
+        if self._owns_model:
+            self._model.reload()
 
     def set_state(self, state: SyncState, facts: Facts | None = None) -> None:
         """Move the status strip, the glyph, the tooltip and the banner.
@@ -824,6 +827,7 @@ class ActivityCenter(QWidget):
         self._state = SyncState(state)
         if facts is not None:
             self._facts = facts
+        self._feed.set_issue_count(self._facts.issues_error)
         self._glyph.set_state(self._state)
         # Banner first: the status strip suppresses a second line the banner is
         # already showing, so it has to be able to see what the banner says.
@@ -886,14 +890,23 @@ class ActivityCenter(QWidget):
         self.resize(self.WIDTH, self.preferred_height())
 
     def preferred_height(self) -> int:
-        """The content-driven height the flyout wants, already clamped."""
+        """The content-driven height the flyout wants, already clamped.
+
+        It ends on a whole row. A list cut through the middle of a name looks
+        broken; the scroll bar already says that there is more. What changes
+        while the window is open is up to the feed, which keeps to whole rows in
+        the height it has.
+        """
         self.ensurePolished()
-        chrome = (self.HEADER_H + self.STORAGE_H + self.FOOTER_H
-                  + max(self.STATUS_H, self._status_height()))
-        if not self._banner_holder.isHidden():
-            chrome += self._banner_height() + self.SECTION_GAP
-        rows = self._model.rowCount() * self._list.delegate().row_height()
-        return max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, chrome + rows))
+        self._model.flush()
+        chrome = self._chrome_height()
+        tallest = self.MAX_HEIGHT
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            tallest = min(tallest, screen.availableGeometry().height()
+                          - 2 * self.SCREEN_INSET)
+        wanted = chrome + self._feed.height_for(tallest - chrome)
+        return min(tallest, max(self.MIN_HEIGHT, wanted))
 
     def placement(self, anchor: QPoint | None = None) -> QPoint:
         """Where to put the window: `anchor`, or the work area's bottom right."""
@@ -921,6 +934,10 @@ class ActivityCenter(QWidget):
 
     def list_view(self) -> ActivityListView:
         return self._list
+
+    def feed(self) -> ActivityFeedView:
+        """The search box, the filters and the list."""
+        return self._feed
 
     def surface(self) -> QFrame:
         """The rounded `#Flyout` body. Exactly :attr:`WIDTH` wide."""
@@ -979,56 +996,46 @@ class ActivityCenter(QWidget):
         """The contextual button beside the status line."""
         return self._command
 
+    def pause_button(self) -> FluentButton:
+        """Opens the choice of how long to pause for."""
+        return self._pause
+
     def settings_button(self) -> FluentButton:
         """The header gear."""
         return self._gear
 
     def footer_buttons(self) -> tuple[FluentButton, ...]:
-        """The five footer commands, left to right."""
+        """The four footer commands, left to right."""
         return tuple(self._footer_buttons)
 
     def storage_link(self) -> FluentButton:
         return self._storage_link
 
     # ── rendering ────────────────────────────────────────────────────────
-    def _status_height(self) -> int:
-        """What the status strip needs for the lines it is currently showing."""
-        height = fonts.line_height(_ROLE_BODY) + self.SECTION_GAP + SPACING["s"]
-        if not self._subtext.isHidden():
-            height += (max(fonts.line_height(_ROLE_CAPTION),
-                           self._subtext.heightForWidth(self._subtext_width()))
-                       + SPACING["xxs"])
-        if not self._progress.isHidden():
-            height += self.PROGRESS_H + SPACING["xxs"]
-        return height
+    def _chrome_height(self) -> int:
+        """What everything but the feed takes up, for what it shows right now.
 
-    def _subtext_width(self) -> int:
-        """The width the second line wraps at, computed rather than measured.
-
-        `preferred_height()` runs **before** `open_()` shows the window, and an
-        unshown child reports Qt's default 100 px whatever the layout intends —
-        measuring it would size the flyout from a number that is never true.
+        Asked of the layout rather than added up from constants. The status line
+        and the banner wrap, and :meth:`preferred_height` runs before the window is
+        shown, when no child has its real width yet.
         """
-        width = (self.WIDTH - 2 * _FLYOUT_STROKE - 2 * self.INSET
-                 - self.GLYPH - self.SECTION_GAP)
-        if not self._command.isHidden():
-            width -= self._command.sizeHint().width() + self.SECTION_GAP
-        return max(1, width)
-
-    def _banner_height(self) -> int:
-        """The banner block's height: the **wrapped** bar plus its action row."""
-        width = self._banner.width() or (self.WIDTH - 2 * self.INSET
-                                         - 2 * _FLYOUT_STROKE)
-        height = max(self._banner.sizeHint().height(),
-                     self._banner.heightForWidth(width))
-        if not self._banner_actions_holder.isHidden():
-            height += SPACING["s"] + METRICS["button_h"]
+        width = self.WIDTH - 2 * _FLYOUT_STROKE
+        layout = self._surface.layout()
+        height = 2 * _FLYOUT_STROKE
+        for at in range(layout.count()):
+            item = layout.itemAt(at)
+            if item.isEmpty() or item.widget() is self._feed:
+                continue
+            height += max(item.minimumSize().height(),
+                          item.heightForWidth(width) if item.hasHeightForWidth()
+                          else item.sizeHint().height())
         return height
 
     def _render_status(self) -> None:
         """Headline, second line, tooltip, progress and the one command button.
 
-        The second line is dropped when the banner already carries it. A paused
+        The second line is dropped when the storage block right below it, or the
+        banner, already carries it. A paused
         state's second line and its banner body are both "why", drawn from the
         same table — printing both puts the same sentence on screen twice, eight
         pixels apart. The **tooltip** keeps both lines regardless: it is the
@@ -1036,7 +1043,8 @@ class ActivityCenter(QWidget):
         """
         headline, subtext = self._status_source.status_text(self._state, self._facts)
         self._headline.setText(headline)
-        if subtext and self._banner_says(subtext):
+        if subtext and (self._banner_says(subtext)
+                        or subtext == self._storage_text.text()):
             subtext = ""
         self._subtext.setText(subtext)
         self._subtext.setVisible(bool(subtext))
@@ -1092,6 +1100,7 @@ class ActivityCenter(QWidget):
             action = STATUS_ACTION.get(self._state)
             if action is not None:
                 label = ACTION_LABEL[action]
+        self._pause.setVisible(not label and self._state not in NO_PAUSE_STATES)
         if not label:
             self._command.setVisible(False)
             return
@@ -1109,6 +1118,29 @@ class ActivityCenter(QWidget):
         self._storage_bar.set_usage(quota.used, quota.total)
         self._storage_link.setVisible(quota.tier != "ok")
 
+    def _on_banner_closed(self) -> None:
+        """The X. The state's own banner stays away until what it says is over, or
+        until there are more issues than it counted. That goes for closing an
+        explicit banner too, or a second one would take its place."""
+        key = self._automatic_key()
+        self._dismissed = (key, self._facts.issues_error) if key else None
+        self.clear_banner()
+        self._render_status()
+
+    def _automatic_toast(self) -> NotificationId | None:
+        """The catalogued notice the current state shows, if any."""
+        if self._facts.issues_error and self._state in ISSUES_BENEATH_STATES:
+            return NotificationId.SYNC_ISSUES
+        return BANNER_TOAST.get(self._state)
+
+    def _automatic_key(self) -> str:
+        """What tells the state's own banner from another, or "" for none."""
+        nid = self._automatic_toast()
+        if nid is not None:
+            return nid.value
+        return (self._facts.info_notice or "" if self._state is SyncState.INFO_NOTICE
+                else "")
+
     def _render_banner(self) -> None:
         """The automatic banner for the current state, or none."""
         if self.is_first_run() and self._state in FIRST_SYNC_STATES:
@@ -1116,19 +1148,31 @@ class ActivityCenter(QWidget):
                                severity=InfoBarSeverity.INFORMATIONAL,
                                closable=False)
             return
-        nid = BANNER_TOAST.get(self._state)
+        if self._dismissed is not None:
+            key, count = self._dismissed
+            if key == self._automatic_key() and self._facts.issues_error <= count:
+                self._apply_banner("", "")
+                return
+            self._dismissed = None
+        nid = self._automatic_toast()
         severity = BANNER_SEVERITY.get(self._state)
         if nid is not None:
-            summary, body, actions = toast(
-                nid, **status_format_args(self._state, self._facts))
+            numbers = status_format_args(self._state, self._facts)
+            if nid is NotificationId.SYNC_ISSUES:
+                severity = BANNER_SEVERITY[SyncState.WARNING]
+                numbers["n"] = self._facts.issues_error
+            summary, body, actions = toast(nid, **numbers)
             headline, _subtext = self._status_source.status_text(self._state,
                                                                  self._facts)
-            if summary.rstrip(".") == headline.rstrip("."):
+            if (nid is NotificationId.SYNC_ISSUES
+                    or summary.rstrip(".") == headline.rstrip(".")):
                 # A catalogued toast repeats the status line as its summary,
                 # because a toast is read with no status line beside it. Here
                 # the headline is two lines up, so the title would be the same
                 # sentence twice — and it is the one label in the bar that does
                 # not wrap, so it is also the one that squeezes the message.
+                # "Sync issues" over "3 files couldn't be synced" says nothing
+                # more either.
                 summary = ""
             self._apply_banner(summary, body,
                                severity=severity or InfoBarSeverity.INFORMATIONAL,
@@ -1197,7 +1241,7 @@ class ActivityCenter(QWidget):
     def refresh_theme(self) -> None:
         """Re-polish after a theme change; custom painters re-read tokens."""
         qss.repolish(self, deep=True)
-        self._list.refresh_theme()
+        self._feed.refresh_theme()
         self._avatar.update()
         self._storage_bar.update()
 
@@ -1216,6 +1260,37 @@ class ActivityCenter(QWidget):
         else:
             self._supervisor.do(action)
 
+    def pause_menu(self) -> QMenu:
+        """How long to pause for: the same choices as the tray menu."""
+        menu = popup_menu(self)
+        for hours, label in PAUSE_CHOICES:
+            menu.addAction(label).triggered.connect(
+                lambda _checked=False, h=hours:
+                self._supervisor.request_pause(PauseReason.MANUAL, h))
+        return menu
+
+    def _on_pause(self) -> None:
+        menu = self.pause_menu()
+        corner = self._pause.mapToGlobal(self._pause.rect().bottomRight())
+        menu.popup(corner - QPoint(menu.sizeHint().width(), 0))
+
+    def _local(self, rel_path: str) -> str:
+        """Where an item of the feed is on this device."""
+        return str(Path(self._account.sync_root).expanduser() / rel_path)
+
+    def _on_row_activated(self, index: QModelIndex) -> None:
+        """Reveal the file behind a double-clicked row in the file manager."""
+        path = self._model.path_at(index.row()) if index.isValid() else ""
+        if path:
+            self._on_file(RecoveryAction.SHOW_IN_FOLDER, path)
+
+    def _on_file(self, action: RecoveryAction, rel_path: str) -> None:
+        target = self._local(rel_path)
+        try:
+            self._supervisor.do(action, path=target)
+        except Exception:  # noqa: BLE001 - a refusal must not close the flyout
+            log.warning("%s failed for %s", action, target, exc_info=True)
+
     def _on_get_more_storage(self) -> None:
         self._supervisor.do(RecoveryAction.GET_MORE_STORAGE,
                             url=WEB_GET_MORE_STORAGE)
@@ -1229,13 +1304,17 @@ class ActivityCenter(QWidget):
     def _on_banner_action(self, action_id: str) -> None:
         """A banner button. `ui/notices.py` owns what each id means."""
         BUS.notification_action.emit(self._banner_key, action_id)
+        if action_id == _VIEW_PROBLEMS:
+            self._feed.show_problems()
 
     # ── window behaviour ─────────────────────────────────────────────────
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        """Esc dismisses, exactly as the Windows flyout does."""
+        """Esc dismisses, exactly as the Windows flyout does. A search is left
+        first, so that one press does not lose both."""
         if event.key() == Qt.Key.Key_Escape:
             event.accept()
-            self.close()
+            if not self._feed.clear_search():
+                self.close()
             return
         super().keyPressEvent(event)
 
