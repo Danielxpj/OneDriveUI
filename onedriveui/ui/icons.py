@@ -85,7 +85,8 @@ INSTALL_PNG_SIZES: tuple[int, ...] = (16, 22, 24, 32, 48)
 # ═════════════════════════════════════════════════════════════════════════════
 
 EMBLEM_STEMS: tuple[str, ...] = (
-    "onedriveui-cloud",      # online-only
+    "onedriveui-cloud",      # online-only folder
+    "onedriveui-online",     # online-only file: synced (green outline and check)
     "onedriveui-local",      # locally available (green check)
     "onedriveui-pinned",     # always keep on this device (filled green circle)
     "onedriveui-syncing",    # in flight
@@ -622,6 +623,17 @@ def _spinner_svg(index: int) -> bytes:
 def emblem_svg(stem: str) -> bytes:
     """Generated emblem art. Drawn edge-to-edge: Nautilus composites emblems at
     roughly a quarter of the file icon, so there is no room for padding."""
+    if stem == "onedriveui-online":
+        # `onedriveui-local` with its colours swapped: the same check, so it reads
+        # as synced, but hollow, because the content is not on this device.
+        green = _EMBLEM_ART["onedriveui-local"][0]
+        check = _BADGE_GLYPHS["check"].replace("#FFFFFF", green)
+        return (
+            _SVG_OPEN
+            + f'<circle cx="12" cy="12" r="10.6" fill="#FFFFFF" stroke="{green}" stroke-width="2"/>'
+            + f'<g transform="translate(3.6 3.6) scale(1.68)">{check}</g>'
+            + "</svg>"
+        ).encode("utf-8")
     fill, glyph = _EMBLEM_ART.get(stem, ("#0078D4", "dot"))
     body = _BADGE_GLYPHS.get(glyph, _BADGE_GLYPHS["dot"])
     return (

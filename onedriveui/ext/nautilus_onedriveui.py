@@ -94,6 +94,11 @@ EMBLEM_FOR_STATE = {
     "unknown": "",
 }
 
+#: The emblem of an online-only *file*. The engine reports a folder as
+#: online-only too, so with one cloud for both nearly everything looked alike:
+#: a file gets a hollow green check, and the cloud is left to folders.
+ONLINE_FILE_EMBLEM = "onedriveui-online"
+
 #: `strings.FILE_STATE_LABEL` — the Status column's text.
 LABEL_FOR_STATE = {
     "online_only": "Available when online",
@@ -248,6 +253,17 @@ def _path_of(file: Any) -> str:
         return ""
 
 
+def _emblem_for(file: Any, state: str) -> str:
+    """The emblem stem for one item, or ``""`` for none."""
+    if state == "online_only":
+        try:
+            if not file.is_directory():
+                return ONLINE_FILE_EMBLEM
+        except Exception:  # noqa: BLE001 - Nautilus must never see a traceback
+            pass
+    return EMBLEM_FOR_STATE.get(state, "")
+
+
 class OneDriveUIProvider(GObject.GObject,
                          Nautilus.InfoProvider,
                          Nautilus.ColumnProvider,
@@ -293,7 +309,7 @@ class OneDriveUIProvider(GObject.GObject,
         if state is None:
             state = self._fetch(path)
 
-        emblem = EMBLEM_FOR_STATE.get(state, "")
+        emblem = _emblem_for(file, state)
         if emblem:
             # The BARE stem: Nautilus builds a GThemedIcon trying
             # emblem-NAME -> NAME -> emblem-NAME-symbolic -> NAME-symbolic.

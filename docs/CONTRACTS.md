@@ -2365,7 +2365,8 @@ TRAY_FOR_STATE: dict[SyncState, TrayIcon] = {
 # ═════════════════════════════════════════════════════════════════════════════
 
 EMBLEM_STEMS: tuple[str, ...] = (
-    "onedriveui-cloud",      # online-only
+    "onedriveui-cloud",      # online-only folder
+    "onedriveui-online",     # online-only file: synced (green outline and check)
     "onedriveui-local",      # locally available (green check)
     "onedriveui-pinned",     # always keep on this device (filled green circle)
     "onedriveui-syncing",    # in flight
