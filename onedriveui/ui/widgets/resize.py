@@ -1,18 +1,19 @@
-"""Edges to resize a frameless window by.
+"""What to resize and move a frameless window by.
 
 A window without a titlebar has no border either, so nothing on screen can be
 dragged to resize it. :class:`ResizeEdges` lays eight thin, invisible widgets over
 a window's edges and corners. A press hands the drag to the compositor, which is
-the only one that may resize a window on Wayland.
+the only one that may resize or move a window on Wayland. :class:`DragFrame` does
+the same for moving.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QRect, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QFrame, QWidget
 
-__all__ = ["ResizeEdges", "EDGE", "CORNER"]
+__all__ = ["DragFrame", "ResizeEdges", "EDGE", "CORNER"]
 
 #: How thick an edge is, and how long the side of a corner. An edge stays thin:
 #: it lies over the content, and a scroll bar may be right next to it.
@@ -30,6 +31,21 @@ _CURSORS: tuple[tuple[Qt.Edge, Qt.CursorShape], ...] = (
     (_R | _T, Qt.CursorShape.SizeBDiagCursor),
     (_L | _B, Qt.CursorShape.SizeBDiagCursor),
 )
+
+
+class DragFrame(QFrame):
+    """A frame that moves its window, as a titlebar does.
+
+    Labels in it pass the press on; buttons keep theirs.
+    """
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        handle = self.window().windowHandle()
+        if event.button() == Qt.MouseButton.LeftButton and handle is not None:
+            handle.startSystemMove()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 class _Edge(QWidget):

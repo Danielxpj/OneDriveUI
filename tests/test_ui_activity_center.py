@@ -221,6 +221,24 @@ def test_every_edge_and_corner_can_be_dragged(centre):
         assert window.childAt(x, y).edges == edges
 
 
+def test_the_header_moves_the_window_and_its_buttons_do_not(centre, monkeypatch):
+    from PySide6.QtGui import QWindow
+    from PySide6.QtTest import QTest
+
+    moves = []
+    monkeypatch.setattr(QWindow, "startSystemMove",
+                        lambda self: moves.append(self) or True)
+    window = centre()
+    window.open_()
+    QApplication.instance().processEvents()
+    left = Qt.MouseButton.LeftButton
+    QTest.mousePress(window._name, left)
+    QTest.mousePress(window._avatar, left)
+    assert len(moves) == 2
+    QTest.mouseClick(window.settings_button(), left)
+    assert len(moves) == 2
+
+
 def test_the_rounded_body_is_a_child_frame(centre):
     """A QSS `border-radius` on a translucent top-level window leaves square
     corners on some Wayland compositors; a child clips correctly. The object

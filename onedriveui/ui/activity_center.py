@@ -85,7 +85,7 @@ from onedriveui.ui.widgets.indicators import (
     Avatar, FluentProgressBar, ProgressTone, StorageBar,
 )
 from onedriveui.ui.widgets.lists import ActivityListView
-from onedriveui.ui.widgets.resize import ResizeEdges
+from onedriveui.ui.widgets.resize import DragFrame, ResizeEdges
 
 
 log = logging.getLogger(__name__)
@@ -504,8 +504,8 @@ class ActivityCenter(QWidget):
     # ── construction ─────────────────────────────────────────────────────
     def _build_header(self) -> QWidget:
         """Avatar, account name, email, then the gear and the close button at a
-        16 px right inset."""
-        header = QFrame(self._surface)
+        16 px right inset. The window is moved by dragging it."""
+        header = DragFrame(self._surface)
         header.setObjectName(OBJ.ACTIVITY_HEADER)
         header.setFixedHeight(self.HEADER_H)
         row = QHBoxLayout(header)
