@@ -156,8 +156,8 @@ def test_the_flyout_is_a_top_level_tool_window_not_a_popup(centre):
 def test_the_flyout_is_frameless_translucent_and_keeps_its_compositor_shadow(centre):
     """`Qt.NoDropShadowWindowHint` is deliberately NOT set: it exists to stop a
     second shadow when a widget draws its own, and this one does not — a Fluent
-    `shadow16` would need 32 px of reserved margin on every side and the frame
-    is specified as exactly 480 px wide."""
+    `shadow16` would need 32 px of reserved margin on every side, inside the edges
+    the user drags."""
     window = centre()
     flags = window.windowFlags()
     assert flags & Qt.WindowType.FramelessWindowHint
@@ -166,17 +166,59 @@ def test_the_flyout_is_frameless_translucent_and_keeps_its_compositor_shadow(cen
     assert window.graphicsEffect() is None
 
 
-def test_the_flyout_is_exactly_480_px_wide(centre):
-    """`constants.ACTIVITY_CENTER_WIDTH`, verbatim, and it never resizes."""
+def test_the_flyout_opens_at_its_width_and_can_be_resized(centre):
     window = centre()
-    assert ActivityCenter.WIDTH == ACTIVITY_CENTER_WIDTH == 480
-    assert window.width() == 480
-    assert window.minimumWidth() == window.maximumWidth() == 480
-    window.adjust_height()
-    window.show()
+    assert ActivityCenter.WIDTH == ACTIVITY_CENTER_WIDTH == 640
+    window.open_()
     QApplication.instance().processEvents()
-    assert window.width() == 480
-    assert window.surface().width() == 480
+    assert window.width() == window.opening_width()
+    assert window.surface().width() == window.width()
+    assert window.minimumWidth() == ActivityCenter.MIN_WIDTH
+    assert window.maximumWidth() > ActivityCenter.WIDTH
+
+
+def test_a_size_the_user_chooses_is_announced_and_kept(centre):
+    """Only the side they changed: the other one still follows the content."""
+    window = centre()
+    said = []
+    window.size_chosen.connect(lambda w, h: said.append((w, h)))
+    window.open_()
+    QApplication.instance().processEvents()
+    height = window.height()
+    window.resize(500, height)                  # what the compositor does
+    window.close()
+    assert said == [(500, 0)]
+    window.open_()
+    QApplication.instance().processEvents()
+    assert window.width() == 500
+    window.close()
+    assert said == [(500, 0)]                   # opening it is not a choice
+
+
+def test_it_opens_at_the_size_it_is_given(centre):
+    window = centre(size=(420, 500))
+    window.open_()
+    assert (window.width(), window.height()) == (420, 500)
+    small = centre(size=(1, 1))
+    small.open_()
+    assert small.width() == ActivityCenter.MIN_WIDTH
+    assert small.height() == ActivityCenter.MIN_HEIGHT
+
+
+def test_every_edge_and_corner_can_be_dragged(centre):
+    window = centre()
+    window.open_()
+    QApplication.instance().processEvents()
+    right, bottom = window.width() - 1, window.height() - 1
+    middle, centre_y = right // 2, bottom // 2
+    left_e, right_e = Qt.Edge.LeftEdge, Qt.Edge.RightEdge
+    top_e, bottom_e = Qt.Edge.TopEdge, Qt.Edge.BottomEdge
+    for x, y, edges in (
+            (0, centre_y, left_e), (right, centre_y, right_e),
+            (middle, 0, top_e), (middle, bottom, bottom_e),
+            (0, 0, left_e | top_e), (right, 0, right_e | top_e),
+            (0, bottom, left_e | bottom_e), (right, bottom, right_e | bottom_e)):
+        assert window.childAt(x, y).edges == edges
 
 
 def test_the_rounded_body_is_a_child_frame(centre):

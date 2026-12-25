@@ -240,7 +240,7 @@ METRICS = {
     # ring radius = control radius + 3. It carries NO accent colour.
     "focus_outer": 2, "focus_inner": 1, "focus_inflate": 3,
     # Activity Center
-    "ac_width": 480, "ac_header_h": 64, "ac_storage_h": 56, "ac_footer_h": 48,
+    "ac_width": 640, "ac_header_h": 64, "ac_storage_h": 56, "ac_footer_h": 48,
     "ac_row_h_2line": 56, "ac_row_h_1line": 48, "ac_inset": 16,
     "ac_section_h": 36, "ac_row_h_3line": 72,
     "ac_bar_w": 328, "ac_bar_h": 4,

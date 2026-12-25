@@ -149,8 +149,8 @@ class ActivityFeedView(QWidget):
         """The height that suits the rows, at most `room`: whole rows only.
 
         All of `room` while the rows leave space and older ones are still being
-        read. A page of history can collapse into one row, and the window cannot
-        grow once it is open.
+        read. A page of history can collapse into one row, and the window does not
+        grow by itself once it is open.
         """
         inner = room - self.TOOLBAR_H
         if self._model.has_older() and not self._list.overflows(inner):
@@ -202,6 +202,9 @@ class ActivityFeedView(QWidget):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._trim()
+        # A taller list may show all its rows, and then no scrolling asks for more.
+        # Later, because the list itself has not been laid out yet.
+        QTimer.singleShot(0, self, self._read_ahead)
 
     # ── keeping still while the rows change ──────────────────────────────
     def _list_room(self) -> int:

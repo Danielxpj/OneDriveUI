@@ -69,7 +69,7 @@ ROW_ICON: int = SPACING["xxxl"]                 # 32
 ROW_ICON_GAP: int = SPACING["m"]                # 12
 #: The trailing status glyph.
 ROW_STATUS: int = SPACING["xl"]                 # 20
-#: The hover pill is inset 4 px from each edge, so a 480 px row pills 4 … 476.
+#: The hover pill is inset 4 px from each edge, so a 640 px row pills 4 … 636.
 ROW_PILL_INSET: int = SPACING["xs"]             # 4
 #: The selection bar: the same 3 x 16 r2 indicator the nav pane uses.
 SELECTION_BAR_W: int = METRICS["nav_indicator_w"]

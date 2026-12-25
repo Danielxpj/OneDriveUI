@@ -105,6 +105,10 @@ _BANNER_SEVERITY: dict[str, str] = {
 }
 
 
+#: Where `ui.window_geometry` keeps the Activity Center's width and height.
+_ACTIVITY_GEOMETRY = "activity_center"
+
+
 def _show_banner(window: Any, notice: Any) -> None:
     """Render one `Notice` in the Activity Center, or clear the banner.
 
@@ -531,7 +535,10 @@ class Application:
         if window is None:
             window = ActivityCenter(engine.account, supervisor=engine.supervisor,
                                     quota=engine.services.get("quota"),
-                                    activity=engine.services.get("activity"))
+                                    activity=engine.services.get("activity"),
+                                    size=self._activity_size(account_id))
+            window.size_chosen.connect(
+                lambda w, h, a=account_id: self._keep_activity_size(a, w, h))
             # Without these the header gear and the footer's Settings and Help
             # buttons emit into nothing — they look like dead controls, because
             # that is exactly what they are. The window declares the signals;
@@ -554,6 +561,29 @@ class Application:
             self._windows[account_id] = window
         window.open_()
         return window
+
+    def _activity_size(self, account_id: str) -> tuple[int, int]:
+        """The size the user gave the Activity Center, 0 for a side they did not."""
+        stored = self.config.get("ui.window_geometry", {}, account_id=account_id)
+        size = stored.get(_ACTIVITY_GEOMETRY) if isinstance(stored, dict) else None
+        try:
+            width, height = (max(0, int(side)) for side in size)
+        except (TypeError, ValueError):
+            return 0, 0
+        return width, height
+
+    def _keep_activity_size(self, account_id: str, width: int, height: int) -> None:
+        """Store it. A size that cannot be saved is only lost at the next start."""
+        from onedriveui import config
+
+        stored = self.config.get("ui.window_geometry", {}, account_id=account_id)
+        geometry = {**(stored or {}), _ACTIVITY_GEOMETRY: [width, height]}
+        try:
+            if self.config.set("ui.window_geometry", geometry,
+                               account_id=account_id):
+                config.save(self.config, emit=False)
+        except Exception:  # noqa: BLE001 - never lose the window over its size
+            log.warning("could not save the Activity Center's size", exc_info=True)
 
     def _open_help(self) -> None:
         """Help & Settings — the web documentation, in a browser."""

@@ -41,7 +41,7 @@ extension. It presents:
 | Surface | Windows original | Our realisation |
 |---|---|---|
 | Tray icon | 10 distinct states, left- and right-click both open the Activity Center | StatusNotifierItem with 10 named icons + an 8-frame spinner; left-click opens a menu (GNOME AppIndicator forces this), whose first, default item opens the Activity Center |
-| Activity Center | 360 px flyout anchored to the tray | 480 px **normal top-level window** — Wayland forbids self-positioning **[V]** |
+| Activity Center | 360 px flyout anchored to the tray | 640 px, resizable **normal top-level window** — Wayland forbids self-positioning **[V]** |
 | Settings | 1024×720, four-item NavigationView | Same, in a normal decorated `QMainWindow` |
 | File Explorer overlays | Corner emblems + Status column + OneDrive submenu | nautilus-python 4.1 extension; emblems render *beside* the filename, not as corner overlays **[V]** |
 | Files On-Demand | Cloud-file filter driver, three pin states | `rclone mount --vfs-cache-mode full` + our own pin table |
@@ -225,7 +225,7 @@ These are enforced in code by `onedriveui/rc/guards.py`, which raises `SafetyRef
 | Personal vs work colour | white cloud / blue cloud | two icon families, chosen by `account.kind` | `ui/icons.py` | ● |
 | Two accounts → two icons | yes | one `TrayItem` per account | `ui/tray.py` | ● |
 | Left- and right-click both open Activity Center | since the 2019 redesign, identical | GNOME's AppIndicator maps left-click to opening the menu **[V]**; our menu's first, default item is "Open Activity Center" | `ui/tray.py` | ◐ |
-| Activity Center flyout | 360 px, tray-anchored | 480 px **normal top-level `Qt.Tool` window**; `QSystemTrayIcon.geometry()` is a null rect, `QCursor.pos()` is `(0,0)`, and a `Qt.Popup` without a live input serial is dismissed by Mutter in <300 ms **[V]** | `ui/activity_center.py` | ◐ |
+| Activity Center flyout | 360 px, tray-anchored | 640 px, resizable **normal top-level `Qt.Tool` window**; `QSystemTrayIcon.geometry()` is a null rect, `QCursor.pos()` is `(0,0)`, and a `Qt.Popup` without a live input serial is dismissed by Mutter in <300 ms **[V]** | `ui/activity_center.py` | ◐ |
 | Header always shows the account name, even in error states | explicit Microsoft change (MC333940) | header is rendered from `AccountInfo`, independent of `SyncState` | `ui/activity_center.py` | ● |
 | Settings entry in the top-right corner | MC333940 | gear button at 16 px inset from the right | `ui/activity_center.py` | ● |
 | Storage bar | "N GB of M GB used" | `operations/about` → `{total, used, trashed, free}`, 5-min TTL | `sync/quota.py`, `ui/widgets/indicators.py` | ● |
@@ -909,7 +909,7 @@ file it came from.
 | `onedriveui/ui/widgets/folder_tree.py` | 11 | The tri-state folder tree with both-direction propagation and a re-entrancy guard | `FolderTree`, `TriStateItem`, `rel_path_of()` |
 | `onedriveui/ui/widgets/chrome.py` | 11 | `NavigationView` pane (320/48, 36 px items, 3×16 r2 indicator), `SearchBox`, `StatusGlyph` | `NavigationView`, `SearchBox`, `StatusGlyph` |
 | `onedriveui/ui/tray.py` | 12 | One SNI item per account; 10 named icons; the 125 ms spinner; two-line tooltip; a **label-only** DBusMenu rebuilt on state change, with the vault reflow quirk | `Tray`: `show()`, `set_state()`, `set_tooltip()`, `hide()`, `build_menu()`; signal `activated`; `ensure_tray_available()` |
-| `onedriveui/ui/activity_center.py` | 12 | The 480 px normal top-level window: header 64 (account name always visible), storage 56, banner, activity feed, footer 48. The only place the feed's actions leave through `Supervisor.do()` | `ActivityCenter`: `open_()`, `refresh()`, `set_state()`, `set_banner()`, `feed()` |
+| `onedriveui/ui/activity_center.py` | 12 | The normal top-level window, 640 px wide until the user resizes it: header 64 (account name always visible), storage 56, banner, activity feed, footer 48. The only place the feed's actions leave through `Supervisor.do()` | `ActivityCenter`: `open_()`, `refresh()`, `set_state()`, `set_banner()`, `feed()` |
 | `onedriveui/ui/activity_feed.py` | 12 | Search, filters, the list and each row's menu; keeps the scroll position and the selection while rows change | `ActivityFeedView`: `menu_for()`, `show_problems()` |
 | `onedriveui/ui/activity_model.py` | 12 | `QAbstractListModel` merging live `transferring[]` rows with persisted history, deduped by `dedupe_key`; with `sections=True` also day headers, collapsed bursts, filters, search and paging | `ActivityModel`: `set_live()`, `reload()`, `set_filter()`, `set_search()`; `ROLE_*` |
 | `onedriveui/ui/notices.py` | 12 | The single place that turns a state/latch/event into the right toast and the right banner, honouring the Notifications settings, and routes every action button back onto the bus | `NoticeRouter`: `on_state_changed()`, `on_event()`, `banner_for()`, `handle_action()` |
@@ -1127,7 +1127,7 @@ blocks startup. **Runtime state never lives here** — `paused_until`, latches, 
 **`integration.*`**: `nautilus_extension` bool `true` · `sidebar_bookmark` bool `true` ·
 `status_column` bool `true`
 
-**`ui.*`**: `activity_center_width` int `480` · `activity_rows` int `50` · `window_geometry` obj `{}`
+**`ui.*`**: `activity_center_width` int `640` · `activity_rows` int `50` · `window_geometry` obj `{}` (`activity_center`: `[width, height]`, 0 = not chosen)
 
 ---
 

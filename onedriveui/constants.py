@@ -153,8 +153,8 @@ WEB_GET_MORE_STORAGE = "https://www.microsoft.com/microsoft-365/onedrive/compare
 
 # ── Windows 11 metrics reproduced verbatim ──────────────────────────────────
 #: The exception: Windows has 360. There the flyout hangs off the tray icon; here it
-#: is a window of its own, so it takes the room file names and folders need.
-ACTIVITY_CENTER_WIDTH = 480
+#: is a window of its own, which opens at this width until the user resizes it.
+ACTIVITY_CENTER_WIDTH = 640
 ACTIVITY_CENTER_HEADER_H = 64
 ACTIVITY_CENTER_STORAGE_H = 56
 ACTIVITY_CENTER_FOOTER_H = 48

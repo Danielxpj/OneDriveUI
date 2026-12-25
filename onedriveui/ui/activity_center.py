@@ -12,12 +12,12 @@ facts were measured rather than assumed (`ARCHITECTURE.md` §4.1):
   * a `Qt.Popup` opened without a live input serial is **dismissed by Mutter in
     under 300 ms**, so the flyout would vanish before it was read.
 
-So this is a normal top-level `Qt.Tool` window: frameless and translucent, fixed
-at `constants.ACTIVITY_CENTER_WIDTH`, placed by us at the bottom-right of the
+So this is a normal top-level `Qt.Tool` window: frameless and translucent, opened
+at `constants.ACTIVITY_CENTER_WIDTH` or at the size the user gave it, placed by us at the bottom-right of the
 work area. It carries **no** `QGraphicsDropShadowEffect` and deliberately does
 **not** set `Qt.NoDropShadowWindowHint`: the effect paints inside the widget it
 is attached to, so a Fluent `shadow16` would cost 32 px of reserved margin on
-every side and the frame is specified as exactly 480 px wide. A real top-level
+every side, and the edges the user drags would be inside it. A real top-level
 window has a compositor to draw its elevation — that hint exists only to stop a
 *second* shadow when a widget draws its own, which is not the case here.
 
@@ -53,8 +53,8 @@ import logging
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
-from PySide6.QtCore import QModelIndex, QPoint, QRect, Qt, Signal, Slot
-from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtCore import QModelIndex, QPoint, QRect, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -85,6 +85,7 @@ from onedriveui.ui.widgets.indicators import (
     Avatar, FluentProgressBar, ProgressTone, StorageBar,
 )
 from onedriveui.ui.widgets.lists import ActivityListView
+from onedriveui.ui.widgets.resize import ResizeEdges
 
 
 log = logging.getLogger(__name__)
@@ -308,6 +309,8 @@ FOOTER_COMMANDS: tuple[tuple[str, str, RecoveryAction, str], ...] = (
 #: content padding sits INSIDE the stroke, so the 16 px inset is measured from
 #: the surface's content box, not from the window edge.
 _FLYOUT_STROKE = 1
+#: How long a size has to hold before it is the one the user wanted.
+_SIZE_SETTLE_MS = 400
 
 _GLYPH_SETTINGS = "settings"
 _GLYPH_HELP = "help"
@@ -359,7 +362,7 @@ def _wrapping_policy() -> QSizePolicy:
 # ═════════════════════════════════════════════════════════════════════════════
 
 class ActivityCenter(QWidget):
-    """The 480 px flyout: header, status, storage, banner, activity, footer.
+    """The flyout: header, status, storage, banner, activity, footer.
 
     The header is rendered from `AccountInfo` and is **never** touched by
     :meth:`set_state`. That is not a convention — it is the mechanism behind
@@ -380,6 +383,8 @@ class ActivityCenter(QWidget):
         status: A :class:`StatusSource`. Defaults to :class:`StatusTables`.
         model: An :class:`~onedriveui.ui.activity_model.ActivityModel` to show.
             One is built and attached to the bus when none is given.
+        size: What :attr:`size_chosen` last carried. 0 for a side the user never
+            changed.
         parent: Left None in production — this is a top-level window.
     """
 
@@ -392,11 +397,14 @@ class ActivityCenter(QWidget):
     row_activated = Signal(object)
     #: The window was dismissed (Esc, or a close).
     dismissed = Signal()
+    #: The user resized the window: width and height, 0 for a side they left alone.
+    size_chosen = Signal(int, int)
 
-    #: From `constants`: the flyout never resizes horizontally.
+    #: The width until the user chooses one, and the narrowest they can choose.
     WIDTH: int = ACTIVITY_CENTER_WIDTH
-    #: Content-driven between these, with the activity list taking the slack. A
-    #: small screen lowers both; see :meth:`preferred_height`.
+    MIN_WIDTH: int = 360
+    #: Content-driven between these, with the activity list taking the slack. The
+    #: user can go past the upper one. A small screen lowers both; see :meth:`preferred_height`.
     MIN_HEIGHT: int = 460
     MAX_HEIGHT: int = 720
     #: Distance from the work area's right and bottom edges when placed.
@@ -429,6 +437,7 @@ class ActivityCenter(QWidget):
                  activity: Any = None,
                  status: StatusSource | None = None,
                  model: ActivityModel | None = None,
+                 size: tuple[int, int] = (0, 0),
                  parent: QWidget | None = None) -> None:
         super().__init__(parent,
                          Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
@@ -453,7 +462,15 @@ class ActivityCenter(QWidget):
             self, account_id=account.id, sections=True, feed=activity)
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedWidth(self.WIDTH)
+        self._chosen_w, self._chosen_h = size
+        #: The size this window last gave itself. Any other one is the user's.
+        self._asked = QSize()
+        self._size_timer = QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.setInterval(_SIZE_SETTLE_MS)
+        self._size_timer.timeout.connect(self._announce_size)
+        self.setMinimumWidth(self.MIN_WIDTH)
+        self.resize(self.opening_width(), self.MIN_HEIGHT)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -476,6 +493,7 @@ class ActivityCenter(QWidget):
         body.addWidget(self._build_banner_holder())
         body.addWidget(self._build_feed(), 1)
         body.addWidget(self._build_footer())
+        self._edges = ResizeEdges(self)
 
         self.set_account(account)
         if self._owns_model:
@@ -886,8 +904,26 @@ class ActivityCenter(QWidget):
         return not self._account.last_ok_at
 
     def adjust_height(self) -> None:
-        """Resize to the content, clamped between MIN_HEIGHT and MAX_HEIGHT."""
-        self.resize(self.WIDTH, self.preferred_height())
+        """Take the size the user chose, or the one that suits the content."""
+        tallest = self._room().height()
+        height = (min(tallest, max(self.MIN_HEIGHT, self._chosen_h))
+                  if self._chosen_h else self.preferred_height())
+        self._asked = QSize(self.opening_width(), height)
+        self.setMinimumHeight(min(self.MIN_HEIGHT, tallest))
+        self.resize(self._asked)
+
+    def opening_width(self) -> int:
+        """The width the user chose, or :attr:`WIDTH`, if the screen has room."""
+        return max(self.MIN_WIDTH,
+                   min(self._chosen_w or self.WIDTH, self._room().width()))
+
+    def _room(self) -> QSize:
+        """The largest this window may open on its screen."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:                               # pragma: no cover
+            return QSize(self.WIDTH, self.MAX_HEIGHT)
+        inset = 2 * self.SCREEN_INSET
+        return screen.availableGeometry().size() - QSize(inset, inset)
 
     def preferred_height(self) -> int:
         """The content-driven height the flyout wants, already clamped.
@@ -900,11 +936,7 @@ class ActivityCenter(QWidget):
         self.ensurePolished()
         self._model.flush()
         chrome = self._chrome_height()
-        tallest = self.MAX_HEIGHT
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        if screen is not None:
-            tallest = min(tallest, screen.availableGeometry().height()
-                          - 2 * self.SCREEN_INSET)
+        tallest = min(self.MAX_HEIGHT, self._room().height())
         wanted = chrome + self._feed.height_for(tallest - chrome)
         return min(tallest, max(self.MIN_HEIGHT, wanted))
 
@@ -916,7 +948,7 @@ class ActivityCenter(QWidget):
         if screen is None:                               # pragma: no cover
             return QPoint(0, 0)
         area: QRect = screen.availableGeometry()
-        return QPoint(area.right() - self.WIDTH - self.SCREEN_INSET + 1,
+        return QPoint(area.right() - self.width() - self.SCREEN_INSET + 1,
                       area.bottom() - self.height() - self.SCREEN_INSET + 1)
 
     # ── reads, for the composition root and for tests ────────────────────
@@ -1019,7 +1051,7 @@ class ActivityCenter(QWidget):
         and the banner wrap, and :meth:`preferred_height` runs before the window is
         shown, when no child has its real width yet.
         """
-        width = self.WIDTH - 2 * _FLYOUT_STROKE
+        width = self.opening_width() - 2 * _FLYOUT_STROKE
         layout = self._surface.layout()
         height = 2 * _FLYOUT_STROKE
         for at in range(layout.count()):
@@ -1318,7 +1350,34 @@ class ActivityCenter(QWidget):
             return
         super().keyPressEvent(event)
 
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """Remember what the user drags the window to.
+
+        Told apart by size rather than by who asked: the compositor runs the drag,
+        and it can start one without the edges here (Super and a mouse button).
+        """
+        super().resizeEvent(event)
+        if (not self.isVisible() or not self._asked.isValid()
+                or self.isMaximized() or self.isFullScreen()):
+            return
+        size = event.size()
+        if size == self._asked:
+            return
+        if size.width() != self._asked.width():
+            self._chosen_w = size.width()
+        if size.height() != self._asked.height():
+            self._chosen_h = size.height()
+        self._asked = size
+        self._size_timer.start()
+
+    @Slot()
+    def _announce_size(self) -> None:
+        self._size_timer.stop()
+        self.size_chosen.emit(self._chosen_w, self._chosen_h)
+
     def closeEvent(self, event) -> None:
+        if self._size_timer.isActive():
+            self._announce_size()
         self.dismissed.emit()
         super().closeEvent(event)
 

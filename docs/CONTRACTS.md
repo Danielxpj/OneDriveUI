@@ -1162,7 +1162,7 @@ WEB_RESTORE = "https://onedrive.live.com/RestoreYourOneDrive"
 WEB_GET_MORE_STORAGE = "https://www.microsoft.com/microsoft-365/onedrive/compare-onedrive-plans"
 
 # ── Windows 11 metrics reproduced verbatim ──────────────────────────────────
-ACTIVITY_CENTER_WIDTH = 480
+ACTIVITY_CENTER_WIDTH = 640
 ACTIVITY_CENTER_HEADER_H = 64
 ACTIVITY_CENTER_STORAGE_H = 56
 ACTIVITY_CENTER_FOOTER_H = 48
@@ -2141,7 +2141,7 @@ METRICS = {
     # ring radius = control radius + 3. It carries NO accent colour.
     "focus_outer": 2, "focus_inner": 1, "focus_inflate": 3,
     # Activity Center
-    "ac_width": 480, "ac_header_h": 64, "ac_storage_h": 56, "ac_footer_h": 48,
+    "ac_width": 640, "ac_header_h": 64, "ac_storage_h": 56, "ac_footer_h": 48,
     "ac_row_h_2line": 56, "ac_row_h_1line": 48, "ac_inset": 16,
     "ac_bar_w": 328, "ac_bar_h": 4,
     # Badges

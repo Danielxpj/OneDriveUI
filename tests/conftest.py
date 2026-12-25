@@ -463,7 +463,7 @@ def default_config(account_id: str = ACCOUNT.id, sync_root: str = "~/OneDrive") 
                        "camera_import": False},
             "integration": {"nautilus_extension": True, "sidebar_bookmark": True,
                             "status_column": True},
-            "ui": {"activity_center_width": 480, "activity_rows": 50,
+            "ui": {"activity_center_width": 640, "activity_rows": 50,
                    "window_geometry": {}},
         }],
     }
