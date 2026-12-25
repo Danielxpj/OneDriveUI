@@ -23,6 +23,8 @@ The invariants this module enforces:
  I12   ``--inplace`` is never passed to any rclone command.
  I13   ``- *.partial`` is always present in the filters file.
  I14   ``config/dump`` / ``config/get`` output never reaches a log or a bundle.
+ I16   A remote is never mounted while another rclone process already mounts an
+       overlapping part of it. Two directory caches of one tree delete files.
 ===== ==========================================================================
 
 Two of them are enforced at the choke point rather than at the call site:
@@ -33,14 +35,17 @@ is called by ``MountController.build_argv()`` on its own output.
 
 from __future__ import annotations
 
+import logging
 import os
+import posixpath
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from onedriveui import paths
-from onedriveui.constants import MANDATORY_EXCLUDES
+from onedriveui import rc as _rc
+from onedriveui.constants import MANDATORY_EXCLUDES, UNIT_MOUNT_TMPL
 from onedriveui.errors import SafetyRefusal
 from onedriveui.models import AccountInfo
 
@@ -62,8 +67,11 @@ __all__ = [
     "assert_not_under_fuse",
     "assert_partial_excluded",
     "assert_rc_path_allowed",
+    "assert_remote_not_mounted_elsewhere",
     "rewrite_mount_path_to_remote",
 ]
+
+log = logging.getLogger(__name__)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -563,6 +571,212 @@ def assert_bundle_safe(entries: Iterable[str]) -> None:
                    if base == "rclone.conf" else "the rc password")
             raise SafetyRefusal(
                 "I14", f"{base} holds {why}; it may never be bundled")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# I16 — one mount per remote
+# ─────────────────────────────────────────────────────────────────────────────
+
+_MOUNT_COMMANDS: frozenset[str] = frozenset(
+    {"mount", "mount2", "nfsmount", "cmount"})
+
+#: rclone under these names is a mount(8) helper: `mount.rclone remote: /dir`.
+_MOUNT_HELPERS: frozenset[str] = frozenset({"mount.rclone", "rclonefs"})
+
+#: The other subcommands, so that `rclone copy mount onedrive:` — a folder named
+#: "mount" — is not read as a mount.
+_OTHER_COMMANDS: frozenset[str] = frozenset({
+    "about", "archive", "authorize", "backend", "bisync", "cat", "check",
+    "checksum", "cleanup", "completion", "config", "convmv", "copy", "copyto",
+    "copyurl", "cryptcheck", "cryptdecode", "dedupe", "delete", "deletefile",
+    "gendocs", "gitannex", "hashsum", "help", "link", "listremotes", "ls",
+    "lsd", "lsf", "lsjson", "lsl", "md5sum", "mkdir", "move", "moveto", "ncdu",
+    "obscure", "purge", "rc", "rcat", "rcd", "rmdir", "rmdirs", "selfupdate",
+    "serve", "settier", "sha1sum", "size", "sync", "test", "touch", "tree",
+    "version",
+})
+
+#: Flags whose separate value is free text or a local path, and so could pass
+#: for a remote or a mountpoint. Every other value is harmless to look at, which
+#: is what avoids needing rclone's full table of which flags take one.
+_TEXT_FLAGS: frozenset[str] = frozenset({
+    "--cache-dir", "--config", "--devname", "--exclude", "--exclude-from",
+    "--filter", "--filter-from", "--fuse-flag", "--include", "--include-from",
+    "--log-file", "--option", "--rc-addr", "--rc-pass", "--rc-user",
+    "--temp-dir", "--user-agent", "--volname", "-f", "-o",
+})
+
+#: `name:path`, `name{HASH}:path` and `name,opt=val,opt="a:b":path`. A name with
+#: a slash is a local path, and `:backend:` names no configured remote.
+_FS_RE = re.compile(
+    r"""^(?P<name>[^:,{}/"']+)(?:\{[^}]*\})?"""
+    r"""(?:,(?:"[^"]*"|'[^']*'|[^:"'])*)?:(?P<path>.*)$""", re.S)
+
+
+def _split_fs(text: str) -> tuple[str, str] | None:
+    """``(remote name, normalised path)``, or ``None`` for anything else.
+
+    The path is case-folded because OneDrive is case-insensitive.
+    """
+    match = _FS_RE.match(text)
+    if match is None:
+        return None
+    path = posixpath.normpath("/" + match["path"]).strip("/")
+    return match["name"].strip(), path.casefold()
+
+
+def _paths_overlap(one: str, other: str) -> bool:
+    """Is either path the other, or an ancestor of it? ``""`` is the root."""
+    return (one == other or not one or not other
+            or one.startswith(other + "/") or other.startswith(one + "/"))
+
+
+def _mount_words(argv: Sequence[str]) -> list[str] | None:
+    """What follows ``mount`` on an rclone command line, flags removed.
+
+    The value of an unlisted flag stays in, so this holds *at least* the source
+    and the mountpoint, wherever the flags sit. ``None`` when it is no mount.
+    """
+    words: list[str] = []
+    skip = literal = False
+    for token in argv[1:]:
+        if skip:
+            skip = False
+        elif literal or not token.startswith("-"):
+            words.append(token)
+        elif token == "--":
+            literal = True
+        else:
+            skip = token in _TEXT_FLAGS
+    if os.path.basename(argv[0]) in _MOUNT_HELPERS:
+        return words
+    for index, word in enumerate(words):
+        if word in _MOUNT_COMMANDS:
+            return words[index + 1:]
+        if word in _OTHER_COMMANDS:
+            return None
+    return None
+
+
+def _user_pids() -> list[int]:
+    """Every process of this user. One that vanishes mid-scan is skipped."""
+    try:
+        entries = [e for e in _rc.PROC.iterdir() if e.name.isdigit()]
+    except OSError:
+        log.warning("cannot list %s; other rclone mounts go undetected", _rc.PROC)
+        return []
+    found: list[int] = []
+    for entry in entries:
+        try:
+            if entry.stat().st_uid == os.getuid():
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def _proc_link(pid: int, name: str) -> str:
+    """``/proc/<pid>/exe`` or ``cwd``, or ``""`` when it cannot be read."""
+    try:
+        return os.readlink(_rc.PROC / str(pid) / name)
+    except OSError:
+        return ""
+
+
+def _is_rclone(pid: int, argv: Sequence[str]) -> bool:
+    return any("rclone" in os.path.basename(name).lower()
+               for name in (argv[0], _proc_link(pid, "exe")))
+
+
+def _names_directory(word: str, targets: Iterable[str], pid: int) -> bool:
+    """Is ``word``, as process ``pid`` would read it, one of ``targets``?
+
+    Only the parent is resolved: touching a stranger's mountpoint could hang.
+    """
+    if not word.startswith("/"):
+        cwd = _proc_link(pid, "cwd")
+        if not cwd:
+            return False
+        word = os.path.join(cwd, word)
+    plain = os.path.normpath(word)
+    parent, name = os.path.split(plain)
+    return plain in targets or os.path.join(
+        os.path.realpath(parent), name) in targets
+
+
+def _in_unit(pid: int, unit: str) -> bool | None:
+    """Does systemd run ``pid`` as part of ``unit``? ``None`` when it is gone."""
+    try:
+        text = (_rc.PROC / str(pid) / "cgroup").read_text(encoding="utf-8",
+                                                          errors="replace")
+    except OSError:
+        return None
+    return any(line.rpartition("/")[2] == unit for line in text.splitlines())
+
+
+def _mount_processes() -> Iterator[tuple[int, list[str]]]:
+    """``(pid, words)`` of every ``rclone mount`` this user is running."""
+    for pid in _user_pids():
+        argv = _rc.read_proc_cmdline(pid)      # [] when gone or unreadable
+        words = _mount_words(argv) if argv else None
+        if words and _is_rclone(pid, argv):
+            yield pid, words
+
+
+def own_mount_elsewhere(account: AccountInfo) -> bool:
+    """Is this account's own unit still serving some other mountpoint?
+
+    That is what a changed ``sync_root`` leaves behind. The unit file cannot
+    tell, because it may already have been rendered for the new one.
+    """
+    unit = UNIT_MOUNT_TMPL.format(account.id)
+    mountpoint = os.path.normpath(str(paths.mount_point(account.sync_root)))
+    targets = {mountpoint, os.path.realpath(mountpoint)}
+    return any(_in_unit(pid, unit)
+               and not any(_names_directory(word, targets, pid) for word in words)
+               for pid, words in _mount_processes())
+
+
+def assert_remote_not_mounted_elsewhere(account: AccountInfo) -> None:
+    """Invariant I16. Refuse when another rclone already mounts this remote.
+
+    Two mounts of one tree each trust their own directory cache; a rename made
+    against a stale listing deletes the destination and then fails to move the
+    source. That destroyed a real file.
+
+    ``/proc/self/mounts`` cannot answer this, because ``--devname`` replaces the
+    remote's name there, so the command lines of the user's processes are read
+    instead. They may hold credentials: nothing from them is logged or quoted.
+
+    Only a process of the account's own systemd unit is ours. The mountpoint
+    proves nothing: a foreign rclone can be mounting this remote right there.
+    Not detected: a mount made through ``rclone rcd``, by another user, or via a
+    differently named remote. The last is what lets ``scripts/livetest.sh``
+    mount its alias.
+
+    Args:
+        account: The account about to be mounted.
+
+    Raises:
+        SafetyRefusal: invariant ``"I16"``, naming the other process's pid.
+    """
+    ours = _split_fs(account.fs)
+    if ours is None:
+        return
+    unit = UNIT_MOUNT_TMPL.format(account.id)
+    for pid, words in _mount_processes():
+        sources = [fs for fs in map(_split_fs, words) if fs is not None]
+        if not any(name == ours[0] and _paths_overlap(path, ours[1])
+                   for name, path in sources):
+            continue
+        if _in_unit(pid, unit) is not False:   # ours, or already gone
+            continue
+        raise SafetyRefusal(
+            "I16",
+            f"{account.fs} is already mounted by another rclone "
+            f"process (pid {pid}); two mounts of one remote can delete files. "
+            f"Unmount that one before using {paths.mount_point(account.sync_root)}",
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────

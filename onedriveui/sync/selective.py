@@ -32,6 +32,7 @@ from typing import Any, Final
 from PySide6.QtCore import QObject, Signal
 
 from onedriveui import paths
+from onedriveui.constants import MANDATORY_EXCLUDES
 from onedriveui.data import repo_files
 from onedriveui.errors import SafetyRefusal
 from onedriveui.models import AccountInfo, RunVerdict
@@ -50,14 +51,16 @@ class PruneResult:
         trashed: Paths moved to the freedesktop trash.
         skipped: Paths left alone, with the reason.
         bytes_freed: How much space came back.
+        changed: Whether the exclusions differ from the ones applied before.
     """
 
-    __slots__ = ("trashed", "skipped", "bytes_freed")
+    __slots__ = ("trashed", "skipped", "bytes_freed", "changed")
 
     def __init__(self) -> None:
         self.trashed: list[str] = []
         self.skipped: list[tuple[str, str]] = []
         self.bytes_freed = 0
+        self.changed = False
 
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         return (f"PruneResult(trashed={len(self.trashed)}, "
@@ -100,11 +103,15 @@ class SelectiveSync(QObject):
         #: ``(rel_path) -> bytes freed``, evicting a folder from the VFS cache.
         #: Injected: this module must not depend on the rc layer.
         self._evict = evict
-        #: ``() -> bool``, re-rendering the mount unit and restarting it, so a
-        #: new selection actually reaches rclone. Injected for the same reason
-        #: as `evict`. Without it `apply()` changes the database and the cache
-        #: and leaves the running mount showing every folder just unticked.
+        #: ``() -> bool | None``, restarting the mount so a new selection
+        #: actually reaches rclone; see `apply_to_mount()` for the answers.
+        #: Injected for the same reason as `evict`. Without it `apply()` changes
+        #: the database and the cache and leaves the running mount showing every
+        #: folder just unticked.
         self._remount = remount
+        #: The last restart was refused, so the mount still has older rules and
+        #: saving the same selection again has to ask for it again.
+        self._unapplied = False
 
     # ═════════════════════════════════════════════════════════════════════════
     # Reads
@@ -127,6 +134,10 @@ class SelectiveSync(QObject):
         """
         result = PruneResult()
         root = Path(self.account.sync_root).expanduser()
+        if paths.is_under_fuse_mount(root):
+            # Nothing is trashed through a mount, and walking one costs a cloud
+            # request per folder, on the GUI thread.
+            return result
         for rel_path in excluded:
             target = root / rel_path
             if not target.exists():
@@ -144,14 +155,21 @@ class SelectiveSync(QObject):
     # Writing
     # ═════════════════════════════════════════════════════════════════════════
 
-    def apply(self, excluded: list[str], *, prune: bool = True) -> PruneResult:
-        """Change the selection: filters, then persist, then prune. In that order.
+    def apply(self, excluded: list[str], *, prune: bool = True,
+              remount: bool = True) -> PruneResult:
+        """Change the selection: filters, persist, prune, then the mount.
+
+        Blocking: ``IOPool`` only when there is a UI to freeze.
 
         Args:
             excluded: Folders to stop syncing, relative to the sync root.
             prune: Whether to reclaim the local copies afterwards. ``False``
                 leaves them on disk, which is what a user who unticked a folder
                 only to stop *uploading* it wants.
+            remount: Whether to restart the mount afterwards. A caller running
+                this on a worker passes ``False`` and calls
+                :meth:`apply_to_mount` itself, on the GUI thread, when
+                ``changed`` is set.
 
         Returns:
             A :class:`PruneResult` describing what was reclaimed.
@@ -164,16 +182,23 @@ class SelectiveSync(QObject):
                 been touched**.
 
         The exclusions are command-line arguments, so a running mount cannot be
-        told about a new one: `apply()` re-renders the unit and restarts it
-        through the injected `remount`. Until that was wired the selection
-        reached nothing at all — the rules had no reader anywhere in the product.
+        told about a new one: it is restarted through the injected `remount`.
+        That comes after the prune, which has to find the folders still there.
         """
-        result = PruneResult()
+        # Compared as rules, not only as file bytes: the first save ever creates
+        # the file, and an update can reword it, without any folder changing.
+        applied = (set(filters.read_rules(paths.filters_file(self.account.id)))
+                   - set(MANDATORY_EXCLUDES))
+        wanted = {filters.exclude_rule(p) for p in excluded if p.strip("/")}
+        # The mount's rules come from the database, which can disagree with the
+        # file: a write that timed out may still have landed, and `exclude()`
+        # writes only there. So "unchanged" needs both to agree.
+        stored = {filters.exclude_rule(p) for p in self.excluded() if p.strip("/")}
+
         with filters.rewrite(self.account.id, excluded) as txn:
-            if not txn.changed:
-                log.info("the folder selection is unchanged; nothing to do")
-                self._persist(excluded)
-                return result
+            # Inside the transaction, so a database that refuses the selection
+            # also puts the filters file back.
+            self._persist(excluded)
 
             # No resync. Invariant I11 — "a filters change obliges a
             # --resync" — is a *bisync* rule: rclone stores an MD5 of the
@@ -188,15 +213,30 @@ class SelectiveSync(QObject):
             # folders" would refuse any change the user actually made.
             txn.resynced()
 
-        self._persist(excluded)
+        if applied == wanted == stored and not self._unapplied:
+            log.info("the folder selection is unchanged; nothing to do")
+            return PruneResult()
+
         self.applied.emit(list(excluded))
-        self._apply_to_mount()
+        result = PruneResult()
         if prune:
-            result = self.prune_local(excluded)
+            try:
+                result = self.prune_local(excluded)
+            except Exception:  # noqa: BLE001 - the selection still has to apply
+                log.error("could not reclaim the deselected folders",
+                          exc_info=True)
+        result.changed = True
+        if remount:
+            self.apply_to_mount()
         return result
 
-    def _apply_to_mount(self) -> bool:
-        """Re-render the unit and restart the mount, so the change is real.
+    def apply_to_mount(self) -> bool | None:
+        """Restart the mount, so the change is real. GUI thread only.
+
+        Returns:
+            True when a restart is scheduled or waiting for uploads to finish,
+            False when it was refused or failed, None when there is no running
+            mount to restart.
 
         A failure here must not undo the selection: it is already persisted and
         correct, and the mount picks it up on its next start either way. So this
@@ -208,11 +248,13 @@ class SelectiveSync(QObject):
                         "the mount until it is next restarted")
             return False
         try:
-            return bool(self._remount())
+            outcome = self._remount()
         except Exception:  # noqa: BLE001 - the selection is saved regardless
             log.error("could not restart the mount for the new selection",
                       exc_info=True)
-            return False
+            outcome = False
+        self._unapplied = outcome is False
+        return outcome
 
     def _run_resync(self) -> RunVerdict:
         if self._resync is None:
@@ -237,18 +279,10 @@ class SelectiveSync(QObject):
         which reads the database, kept showing it unchecked no matter how many
         times it was ticked.
 
-        The paths that were excluded before and are not now are exactly the ones
-        being re-selected, so the old state has to be read before the new one
-        is written.
+        One write for the whole selection, so a failure cannot leave half of it.
         """
-        wanted = set(excluded)
-        previously = set(repo_files.excluded_paths(self.account.id))
-        for rel_path in wanted:
-            repo_files.set_selection(self.account.id, rel_path, False,
-                                     writer=self._writer)
-        for rel_path in previously - wanted:
-            repo_files.set_selection(self.account.id, rel_path, True,
-                                     writer=self._writer)
+        repo_files.replace_excluded(self.account.id, excluded,
+                                    writer=self._writer)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Pruning

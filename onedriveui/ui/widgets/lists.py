@@ -29,7 +29,7 @@ drawn: `ActivityRow.error_text` is user-worded copy the caller resolved.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Iterator
+from typing import Iterable, Iterator
 
 from PySide6.QtCore import (
     QModelIndex, QPersistentModelIndex, QRectF, QSize, Qt, Signal,
@@ -968,8 +968,43 @@ class FolderTree(QTreeWidget):
             yield child
             yield from self.walk(child)
 
+    # ── the stored selection ─────────────────────────────────────────────
+    @staticmethod
+    def stored_state(rel_path: str, stored: Iterable[str]) -> Qt.CheckState:
+        """The state a folder should open in, given the stored exclusions.
+
+        Args:
+            rel_path: The folder.
+            stored: Every stored exclusion, at any depth.
+
+        Returns:
+            Unchecked when the folder itself is excluded, partially checked when
+            only something beneath it is, checked otherwise.
+        """
+        paths = {path.strip("/") for path in stored}
+        if rel_path in paths:
+            return Qt.CheckState.Unchecked
+        if any(path.startswith(f"{rel_path}/") for path in paths):
+            return Qt.CheckState.PartiallyChecked
+        return Qt.CheckState.Checked
+
+    def _keeps(self, path: str, states: dict[str, Qt.CheckState]) -> bool:
+        """Does a stored exclusion this tree does not show survive a save?
+
+        Its nearest shown ancestor decides. Such a folder opens unchecked or
+        partial, so fully checked can only mean the user checked it, and
+        checking a folder re-selects everything beneath it. With no shown
+        ancestor, nothing the user did here can have been about it.
+        """
+        parent = path.rpartition("/")[0]
+        while parent:
+            if parent in states:
+                return states[parent] != Qt.CheckState.Checked
+            parent = parent.rpartition("/")[0]
+        return True
+
     # ── propagation ──────────────────────────────────────────────────────
-    def excluded(self) -> list[str]:
+    def excluded(self, stored: Iterable[str] = ()) -> list[str]:
         """The folders the user has unticked, as sync-root-relative paths.
 
         The tree could be populated and could report *changes*, but nothing
@@ -981,12 +1016,20 @@ class FolderTree(QTreeWidget):
         means "some of these are excluded", and excluding the parent would
         exclude the children the user deliberately kept.
 
+        Args:
+            stored: The exclusions already stored. The ones this tree does not
+                show are carried over, unless the user checked a folder above
+                them — see :meth:`_keeps`.
+
         Returns:
-            Relative paths, in tree order.
+            Relative paths, in tree order, then the carried-over ones.
         """
-        return [item.rel_path() for item in self.walk()
-                if item.checkState(0) is Qt.CheckState.Unchecked
-                and item.rel_path()]
+        states = self.states()
+        unticked = [path for path, state in states.items()
+                    if path and state == Qt.CheckState.Unchecked]
+        hidden = [path for path in (raw.strip("/") for raw in stored)
+                  if path and path not in states and self._keeps(path, states)]
+        return unticked + hidden
 
     def is_updating(self) -> bool:
         """True while a propagation is running; the guard's own state."""

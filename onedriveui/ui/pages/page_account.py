@@ -3,10 +3,9 @@
 The page is small; two of its four controls carry the weight.
 
 **"Choose folders" is a delete in a filter's clothing.** Unchecking a folder
-removes the local copies, and the dialog says so with a number attached. Nothing
-happens until a resync has succeeded, and even then the removal goes to the
-freedesktop trash — but the button still opens a confirmation rather than a
-tree with a Save that quietly does all that.
+evicts its cached copies and restarts the mount without it, once uploads have
+finished. The dialog warns about the first, and the card reports what became of
+the second — including when it was refused.
 
 **"Unlink this PC" keeps every file.** Microsoft's own dialog promises it and so
 does ours, and unlike a reassurance it is enforced:
@@ -34,6 +33,7 @@ from typing import Any
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from onedriveui.errors import OneDriveUIError
 from onedriveui.strings import DIALOG, SETTINGS
 from onedriveui.ui.theme import SPACING
 from onedriveui.ui.widgets.containers import SectionHeading, SettingsCard
@@ -126,12 +126,7 @@ class AccountPage(QWidget):
     # ═════════════════════════════════════════════════════════════════════════
 
     def _on_choose_folders(self) -> None:
-        """Show the tree with a preview of what unchecking costs.
-
-        The preview is what makes the decision possible. "Some folders will be
-        removed from this computer" is a warning; "12 431 files (48 GB) go to
-        the trash" is information.
-        """
+        """Show the tree, then apply what the user actually ticked."""
         from onedriveui.ui.dialogs.misc_dialogs import ChooseFoldersDialog
 
         selective = self._services.get("selective")
@@ -145,57 +140,106 @@ class AccountPage(QWidget):
         dialog = ChooseFoldersDialog(preview=preview, parent=self)
         self._fill_folder_tree(dialog, selective)
         dialog.exec()
-        if not dialog.approved() or selective is None:
+        # `loaded` is checked here as well as in the dialog: a tree that never
+        # filled reads as "nothing excluded" and would re-select every folder.
+        if not dialog.approved() or not dialog.loaded or selective is None:
             return
         try:
-            # What the user actually ticked — not `selective.excluded()`, which
-            # is the selection that was *already* stored. Applying that made OK
-            # a no-op that looked like it had worked.
-            selective.apply(dialog.tree.excluded())
-        except Exception:  # noqa: BLE001 - a refused change is reported, not silent
-            log.error("the folder selection could not be applied", exc_info=True)
+            excluded = dialog.tree.excluded(selective.excluded())
+        except Exception:  # noqa: BLE001 - unknown exclusions must not be dropped
+            log.error("could not read the stored folder selection", exc_info=True)
+            self._report_folders(DIALOG.CHOOSE_FOLDERS_ERROR)
+            return
+        self._apply_folders(selective, excluded)
+
+    def _apply_folders(self, selective: Any, excluded: list[str]) -> None:
+        """Save on a worker, then restart the mount from the GUI thread.
+
+        Saving waits on the database and evicts cached files; the restart is
+        scheduled on a `QTimer`, which needs this thread's event loop.
+        """
+        from onedriveui.platform.iopool import instance as io_pool
+
+        def saved(result: Any) -> None:
+            if not result.changed:
+                self._report_folders(DIALOG.CHOOSE_FOLDERS_WARN)
+                return
+            outcome = selective.apply_to_mount()
+            self._report_folders(
+                DIALOG.CHOOSE_FOLDERS_LATER if outcome is None
+                else DIALOG.CHOOSE_FOLDERS_RESTART if outcome
+                else DIALOG.CHOOSE_FOLDERS_REFUSED)
+
+        def failed(exc: BaseException) -> None:
+            log.error("the folder selection could not be applied: %s", exc)
+            self._report_folders(DIALOG.CHOOSE_FOLDERS_ERROR)
+
+        self._report_folders(DIALOG.CHOOSE_FOLDERS_SAVING, busy=True)
+        io_pool().submit(selective.apply, excluded, remount=False, kind="evict",
+                         on_done=saved, on_error=failed)
+
+    def _report_folders(self, text: str, *, busy: bool = False) -> None:
+        """Say on the card what became of the selection."""
+        try:
+            card = self._cards["choose_folders"]
+            card.set_description(text)
+            card.content().setEnabled(not busy)
+        except RuntimeError:            # Settings was closed while we saved
+            log.info("folder selection: %s", text)
 
     def _fill_folder_tree(self, dialog: Any, selective: Any) -> None:
         """Populate the picker with the drive's top-level folders.
 
-        The tree was never filled, so the dialog opened empty and there was
-        nothing to choose from. The listing is a blocking rc call, so it goes to
-        the IOPool (ARCHITECTURE §7.6) and lands back on the GUI thread — which
-        the modal `exec()` below still services, because a modal dialog runs a
-        nested event loop rather than blocking it.
+        The listing is a blocking rc call, so it goes to the IOPool
+        (ARCHITECTURE §7.6) and lands back on the GUI thread — which the modal
+        `exec()` still services, because a modal dialog runs a nested event loop
+        rather than blocking it.
 
         Only the top level. `children()` is explicitly never recursive, and
         walking a whole drive to open a dialog is the kind of thing that makes a
         settings window take a minute.
         """
         browser = self._services.get("browse")
-        if browser is None:
+        if browser is None or selective is None:
+            dialog.mark_failed()
             return
         try:
-            stored = selective.selection() if selective is not None else {}
-        except Exception:  # noqa: BLE001 - an unknown selection means all-checked
-            stored = {}
+            stored = selective.excluded()
+        except Exception:  # noqa: BLE001 - showing all-checked would erase it
+            log.error("could not read the stored folder selection", exc_info=True)
+            dialog.mark_failed()
+            return
+
+        def listing() -> Any:
+            nodes = browser.children("")
+            # `children()` answers a failure with [] too; only a listing that
+            # succeeded is recorded in its cache.
+            if not nodes and "" not in browser.cached_paths:
+                raise OneDriveUIError("the drive's folders could not be listed")
+            return nodes
 
         def fill(nodes: Any) -> None:
-            from PySide6.QtCore import Qt
-
             tree = dialog.tree
-            for node in nodes or ():
-                if not getattr(node, "is_dir", False):
-                    continue
-                rel = node.rel_path
-                checked = (Qt.CheckState.Checked if stored.get(rel, True)
-                           else Qt.CheckState.Unchecked)
-                try:
-                    tree.add_folder(node.name, rel_path=rel, checked=checked)
-                except RuntimeError:
-                    return          # the dialog was closed while we listed
+            try:
+                for node in nodes:
+                    if getattr(node, "is_dir", False):
+                        tree.add_folder(
+                            node.name, rel_path=node.rel_path,
+                            checked=tree.stored_state(node.rel_path, stored))
+                dialog.mark_loaded()
+            except RuntimeError:
+                return                  # the dialog was closed while we listed
+
+        def failed(exc: BaseException) -> None:
+            log.warning("could not list the drive's folders: %s", exc)
+            try:
+                dialog.mark_failed()
+            except RuntimeError:
+                return
 
         from onedriveui.platform.iopool import instance as io_pool
 
-        io_pool().submit(browser.children, "", kind="rc", on_done=fill,
-                         on_error=lambda exc: log.warning(
-                             "could not list the drive's folders: %s", exc))
+        io_pool().submit(listing, kind="rc", on_done=fill, on_error=failed)
 
     def _on_unlink(self) -> None:
         """Confirm, then unlink. **Every file stays.**

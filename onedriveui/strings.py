@@ -245,6 +245,21 @@ class DIALOG:
     CHOOSE_FOLDERS_ALL  = "Make all files available"                             # [verbatim]
     CHOOSE_FOLDERS_WARN = ("Unchecked folders will be removed from this computer. "
                            "They will still be available online.")               # [approx]
+    CHOOSE_FOLDERS_LOADING = "Loading your folders…"                             # [ours]
+    CHOOSE_FOLDERS_FAILED  = ("Your folders couldn't be loaded, so nothing can be "
+                              "changed. Close this window and try again.")       # [ours]
+    CHOOSE_FOLDERS_EMPTY   = "There are no folders in your OneDrive."            # [ours]
+    CHOOSE_FOLDERS_PARTIAL = ("A dash means some items inside that folder aren't "
+                              "synced. Checking the folder brings all of them "
+                              "back.")                                           # [ours]
+    CHOOSE_FOLDERS_SAVING  = "Saving your folder choices…"                       # [ours]
+    CHOOSE_FOLDERS_RESTART = ("Saved. Your OneDrive folder will restart to apply this, "
+                              "once any uploads have finished.")                 # [ours]
+    CHOOSE_FOLDERS_LATER   = ("Saved. This will apply the next time your OneDrive "
+                              "folder is mounted.")                              # [ours]
+    CHOOSE_FOLDERS_REFUSED = ("Saved, but your OneDrive folder couldn't be restarted. "
+                              "The change won't apply until it restarts.")       # [ours]
+    CHOOSE_FOLDERS_ERROR   = "Your folder choices couldn't be saved."            # [ours]
 
     STOP_BACKUP_TITLE   = "Stop backing up this folder?"                         # [approx]
     STOP_BACKUP_DESKTOP = "This computer only"                                   # [verbatim]
@@ -381,6 +396,16 @@ ISSUE_TITLE: dict[IssueCode, str] = {
     IssueCode.UNKNOWN:             "This file couldn't be synced",
 }
 
+#: Why the mount is unavailable, by the invariant that kept it down.
+MOUNT_PROBLEM: dict[str, str] = {
+    "I16":   ("Another rclone process already has this OneDrive mounted. "
+              "Unmount it, then reconnect."),                                    # [ours]
+    "I3":    ("Your files may still be uploading. Wait for them to finish, "
+              "then reconnect."),                                                # [ours]
+    "stale": "The folder stopped responding.",                                   # [ours]
+    "":      "The folder couldn't be mounted.",                                  # [ours]
+}
+
 ACTION_LABEL: dict[RecoveryAction, str] = {
     RecoveryAction.RETRY:               "Try again",
     RecoveryAction.RENAME:              "Rename",
@@ -455,7 +480,7 @@ TOAST: dict[NotificationId, tuple[str, str, tuple[tuple[str, str], ...]]] = {
         (("view", "Show in folder"),)),                                          # [approx]
     NotificationId.MOUNT_LOST: (
         "Your OneDrive folder isn't available",
-        "OneDriveUI is reconnecting…", ()),                                 # [ours]
+        "Open OneDriveUI for details.", ()),                                # [ours]
     NotificationId.MOUNT_RESTORED: (
         "OneDrive reconnected", "Your files are available again.", ()),          # [ours]
     NotificationId.ENGINE_DEAD: (
@@ -597,6 +622,11 @@ def status_sub(state: SyncState, **fmt: object) -> str:
 
 def issue_title(code: IssueCode, **fmt: object) -> str:
     return t(ISSUE_TITLE.get(code, ISSUE_TITLE[IssueCode.UNKNOWN]), **fmt)
+
+
+def mount_problem(reason: str = "") -> str:
+    """The detail line for MOUNT_DEAD, from an invariant id or ``"stale"``."""
+    return MOUNT_PROBLEM.get(reason, MOUNT_PROBLEM[""])
 
 
 def action_label(action: RecoveryAction) -> str:

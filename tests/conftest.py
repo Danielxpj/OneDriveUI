@@ -1,6 +1,6 @@
 """Shared pytest fixtures for every OneDriveUI work package.
 
-Nothing here needs rclone, a daemon, a network, D-Bus or a display. The two
+Nothing here needs rclone, a daemon, a network, D-Bus or a display. The three
 rules that make that true:
 
   * `QT_QPA_PLATFORM=offscreen` is set at the TOP of this file, before PySide6
@@ -9,6 +9,10 @@ rules that make that true:
     per-test temp directory, so `paths.config_dir()` and friends can never write
     into the developer's real `~/.config`. `paths` caches nothing, which is what
     makes that patch effective.
+
+  * `_no_real_daemon` is **autouse** too: the machine running the suite may be
+    running the real client, on the very ports the tests hardcode. See its
+    docstring for what it does not cover.
 
 Fixtures
 --------
@@ -26,9 +30,13 @@ Fixtures
 from __future__ import annotations
 
 import datetime as _dt
+import errno
+import ipaddress
 import json
 import os
+import socket
 import sqlite3
+import struct
 import types
 from pathlib import Path
 from typing import Any, Iterator
@@ -93,6 +101,203 @@ def _isolate_home(tmp_path_factory, monkeypatch) -> Iterator[Path]:
 
     if WRITER.isRunning():
         WRITER.stop()
+
+
+class BlockedConnection(ConnectionRefusedError):
+    """A test tried to reach something this test process is not serving.
+
+    A refused connection, so code under test sees a daemon that is not running.
+    """
+
+
+def _own_listeners() -> set[tuple[Any, int]]:
+    """`(address, port)` of every TCP listener THIS process holds.
+
+    Read from the kernel rather than recorded by patching `listen()`, so it sees
+    Qt's servers as well and forgets one the moment it closes. Anything that
+    cannot be read counts as not ours.
+    """
+    inodes: set[str] = set()
+    try:
+        fds = os.listdir("/proc/self/fd")
+    except OSError:
+        return set()
+    for fd in fds:
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if target.startswith("socket:["):
+            inodes.add(target[len("socket:["):-1])
+
+    found: set[tuple[Any, int]] = set()
+    for table in ("tcp", "tcp6"):
+        try:
+            with open(f"/proc/self/net/{table}", encoding="ascii") as handle:
+                rows = handle.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            if len(fields) < 10 or fields[3] != "0A" or fields[9] not in inodes:
+                continue                                    # 0A is TCP_LISTEN
+            raw, _, port = fields[1].partition(":")
+            # Each 32-bit word is printed as a native integer.
+            packed = b"".join(struct.pack("=I", int(raw[i:i + 8], 16))
+                              for i in range(0, len(raw), 8))
+            address = ipaddress.ip_address(packed)
+            found.add((getattr(address, "ipv4_mapped", None) or address,
+                       int(port, 16)))
+    return found
+
+
+def _served_here(host: Any, port: Any, *, v6: bool = False) -> bool:
+    """Is `host:port` a loopback listener of this very process?
+
+    Any host name but `localhost` is refused without being resolved.
+    """
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host)
+    if name in ("", "localhost"):
+        name = "::1" if v6 else "127.0.0.1"
+    try:
+        address = ipaddress.ip_address(name.partition("%")[0])
+    except ValueError:
+        return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    if address.is_unspecified:               # Linux connects 0.0.0.0 to loopback
+        address = ipaddress.ip_address("127.0.0.1" if address.version == 4 else "::1")
+    if not address.is_loopback:
+        return False
+    wildcards = [ipaddress.ip_address("::")]
+    if address.version == 4:
+        wildcards.append(ipaddress.ip_address("0.0.0.0"))
+    listeners = _own_listeners()
+    return any((candidate, port) in listeners
+               for candidate in (address, *wildcards))
+
+
+def _guard_python_sockets(patch: pytest.MonkeyPatch) -> None:
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def blocked(sock: socket.socket, address: Any) -> bool:
+        if sock.family not in (socket.AF_INET, socket.AF_INET6):
+            return False                     # Unix sockets and the like
+        return not _served_here(address[0], address[1],
+                                v6=sock.family == socket.AF_INET6)
+
+    def connect(self: socket.socket, address: Any) -> None:
+        if blocked(self, address):
+            raise BlockedConnection(
+                errno.ECONNREFUSED, f"blocked by tests/conftest.py: {address!r}")
+        return real_connect(self, address)
+
+    def connect_ex(self: socket.socket, address: Any) -> int:
+        if blocked(self, address):
+            return errno.ECONNREFUSED
+        return real_connect_ex(self, address)
+
+    patch.setattr(socket.socket, "connect", connect)
+    patch.setattr(socket.socket, "connect_ex", connect_ex)
+
+
+def _guard_qt_network(patch: pytest.MonkeyPatch, dead_port: int) -> None:
+    """Point every blocked `QNetworkAccessManager` request at `dead_port`.
+
+    Redirected rather than raised, so the caller still gets a real
+    `QNetworkReply` that fails with ConnectionRefusedError.
+    """
+    from PySide6.QtCore import QUrl
+    from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+
+    local_schemes = ("file", "qrc", "data", "unix+http", "local+http")
+    default_ports = {"https": 443, "wss": 443}
+
+    def safe(request: Any) -> Any:
+        url = QUrl(request.url())
+        scheme = url.scheme().lower()
+        if scheme in local_schemes:
+            return request
+        if url.host().lower() == "localhost":
+            url.setHost("127.0.0.1")         # Qt would try ::1 as well
+        if not _served_here(url.host() or "blocked",
+                            url.port(default_ports.get(scheme, 80))):
+            url = QUrl(f"http://127.0.0.1:{dead_port}/")
+        copy = QNetworkRequest(request)
+        copy.setUrl(url)
+        return copy
+
+    def guard_request(name: str) -> None:
+        real = getattr(QNetworkAccessManager, name)
+
+        def send(self: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
+            return real(self, safe(request), *args, **kwargs)
+
+        patch.setattr(QNetworkAccessManager, name, send)
+
+    for name in ("get", "head", "post", "put", "deleteResource",
+                 "sendCustomRequest"):
+        guard_request(name)
+    # Pre-connecting is only an optimisation, so it is simply switched off.
+    for name in ("connectToHost", "connectToHostEncrypted"):
+        patch.setattr(QNetworkAccessManager, name, lambda self, *a, **kw: None)
+
+
+def _hide_real_processes(patch: pytest.MonkeyPatch) -> None:
+    """Keep the user's own rclone out of `guards`' scan of `/proc`.
+
+    With it visible, every `ensure_mounted()` of a test account named `onedrive`
+    is rightly refused. A test that substitutes `onedriveui.rc.PROC` still gets
+    the real scan, of its own tree.
+    """
+    from onedriveui import rc
+    from onedriveui.rc import guards
+
+    real = guards._user_pids
+    patch.setattr(guards, "_user_pids",
+                  lambda: [] if rc.PROC == Path("/proc") else real())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_daemon() -> Iterator[None]:
+    """Make the user's running client and daemons unreachable from the tests.
+
+    The suite hardcodes ports 17800 and 17801, which is where the real daemon
+    listens. A TCP connection is therefore allowed only to a loopback listener
+    held by this process, such as the fake rc servers; everything else fails as
+    if nothing were listening. Session-wide, so that module fixtures and timers
+    that fire between tests are covered and no test's `monkeypatch.undo()` can
+    lift it. The `live` tests that want an rclone on 5572 now always skip.
+
+    Covered: `connect()` and `connect_ex()` on Python sockets, hence
+    `http.client` and `urllib`, and requests made from Python through
+    `QNetworkAccessManager`. Unix sockets, `QLocalSocket` included, are left
+    alone.
+
+    NOT covered:
+
+      * Child processes: `rclone`, `systemctl`, `fusermount3`, `sys.executable`.
+      * D-Bus. `platform/systemd.py` talks to the real user manager through
+        Gio, so a test that does not substitute it can restart a real unit.
+      * `QTcpSocket`, `QSslSocket`, `QUdpSocket` and `QWebSocket` used directly,
+        requests C++ or QML code issues itself, and HTTP redirects Qt follows.
+        The product uses none of these against a daemon.
+      * Unconnected UDP (`sendto`), DNS lookups, `_socket` used directly, and
+        connections made by other C libraries.
+      * Anything done at import time, while pytest is still collecting.
+    """
+    # Bound and never listened on: the kernel refuses every connection to it,
+    # and nobody else can take the port while it is held.
+    dead = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    dead.bind(("127.0.0.1", 0))
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            _guard_python_sockets(patch)
+            _guard_qt_network(patch, dead.getsockname()[1])
+            _hide_real_processes(patch)
+            yield
+    finally:
+        dead.close()
 
 
 @pytest.fixture(autouse=True)

@@ -84,6 +84,7 @@ from onedriveui.sync.reducer import (
     transition_effects,
     tray_for,
 )
+from onedriveui.strings import mount_problem
 
 log = logging.getLogger(__name__)
 
@@ -251,6 +252,7 @@ class Supervisor(QObject):
             return
         self._running = True
         self._collector.collected.connect(self._on_collected)
+        BUS.mount_health.connect(self._on_mount_health)
         # Re-seeded on every start, so a supervisor stopped for an hour and
         # started again does not fire a weekly check and a full cache scan
         # simultaneously in its first second.
@@ -267,10 +269,12 @@ class Supervisor(QObject):
             return
         self._running = False
         self._collector.stop()
-        try:
-            self._collector.collected.disconnect(self._on_collected)
-        except (RuntimeError, TypeError):
-            pass
+        for signal, slot in ((self._collector.collected, self._on_collected),
+                             (BUS.mount_health, self._on_mount_health)):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
 
     @property
     def running(self) -> bool:
@@ -715,13 +719,17 @@ class Supervisor(QObject):
     # Actions — the single entry point
     # ═════════════════════════════════════════════════════════════════════════
 
-    def do(self, action: RecoveryAction, **kw: Any) -> None:
+    def do(self, action: RecoveryAction, **kw: Any) -> bool | None:
         """Perform a recovery or user action. **The only way to change anything.**
 
         Args:
             action: What to do.
             **kw: The action's arguments — ``issue`` for the issue-scoped ones,
                 ``rel_path`` for the file ones, ``decision_id`` for a resync.
+
+        Returns:
+            For ``RESTART_MOUNT``, whether the restart was accepted. ``None``
+            for every action that has no such answer.
 
         Raises:
             KeyError: The action has no handler. Deliberately loud: an action
@@ -746,14 +754,14 @@ class Supervisor(QObject):
                 "do(%s) re-entered itself for %s — the action is delegated in a "
                 "cycle and implemented at neither end; refusing to recurse",
                 action.value, self.account.id)
-            return
+            return None
 
         self.history.append((utcnow_iso(), action.value, dict(kw)))
         del self.history[:-200]
         log.info("do(%s) for %s: %s", action.value, self.account.id, sorted(kw))
         self._in_flight.add(action)
         try:
-            getattr(self, handler)(**kw)
+            return getattr(self, handler)(**kw)
         finally:
             self._in_flight.discard(action)
 
@@ -890,8 +898,8 @@ class Supervisor(QObject):
         self.request_resync(decision_id=decision_id)
 
     def _do_restart_mount(self, *, reason: str = "requested by the user",
-                          **kw: Any) -> None:
-        self.restart_mount(reason)
+                          **kw: Any) -> bool:
+        return self.restart_mount(reason)
 
     def _do_reclaim_cache(self, **kw: Any) -> None:
         self.reclaim_orphaned_cache()
@@ -1043,7 +1051,31 @@ class Supervisor(QObject):
             return None
         return dict(row) if row is not None else None
 
-    def restart_mount(self, reason: str) -> None:
+    def _on_mount_health(self, account_id: str, health: MountHealth) -> None:
+        """Suppress the MOUNTING a restart of ours is about to cause.
+
+        STARTING is only ever announced by the mount controller as it restarts
+        the unit, which can be minutes after :meth:`restart_mount` asked: a
+        spinner the instant we tore the mount down reads as a fault.
+        """
+        if account_id == self.account.id and health is MountHealth.STARTING:
+            self._debouncer.note_mount_restart(self._monotonic())
+
+    def report_mount_problem(self, invariant: str = "", raw: str = "") -> None:
+        """Tell the user why there is no mount. Nothing to tell while it is UP.
+
+        Args:
+            invariant: The invariant that kept it down, or ``""``.
+            raw: The original error, for the diagnostics bundle.
+        """
+        if self._issues is None or self._mountd is None:
+            return
+        if self._mountd.health(self.account) is MountHealth.UP:
+            return
+        self._issues.raise_issue(IssueCode.MOUNT_DEAD,
+                                 detail=mount_problem(invariant), raw=raw)
+
+    def restart_mount(self, reason: str) -> bool:
         """Restart the mount unit, unless an upload would be lost.
 
         **Invariant I3.** A file being uploaded exists in the VFS cache and
@@ -1059,10 +1091,13 @@ class Supervisor(QObject):
 
         Args:
             reason: Why, for the log. Recorded verbatim.
+
+        Returns:
+            Whether the restart was accepted. It happens later, on the ladder.
         """
         if self._mountd is None:
             log.warning("no mount controller wired; not restarting (%s)", reason)
-            return
+            return False
 
         health = self._mountd.health(self.account)
         if health is not MountHealth.STALE:
@@ -1087,25 +1122,23 @@ class Supervisor(QObject):
                         "no mount is serving %s; there is no upload to protect, "
                         "restarting (%s)", self.account.id, reason)
                 else:
+                    why = (f"uploadsInProgress={pending}" if pending > 0
+                           else "vfs/stats could not be read")
                     log.warning(
                         "refusing to restart the mount for %s (%s): %s — invariant "
                         "I3 forbids disturbing an upload that exists nowhere else",
-                        self.account.id, reason,
-                        f"uploadsInProgress={pending}" if pending > 0
-                        else "vfs/stats could not be read")
-                    return
+                        self.account.id, reason, why)
+                    self.report_mount_problem("I3", why)
+                    return False
 
         if self._mountd.restarts_this_hour(self.account) >= MOUNT_RESTART_MAX_PER_HOUR:
             # The ladder is exhausted. Latch it, so the state survives a restart
             # of *us* and the user is told rather than left watching a spinner.
             self._set_latch(LATCH.MOUNT_FAILED,
                             f"{MOUNT_RESTART_MAX_PER_HOUR} restarts in an hour")
-            return
+            return False
 
-        self._mountd.restart(self.account, reason)
-        # Suppress the MOUNTING that we are about to cause: a spinner appearing
-        # the instant we tore the mount down reads as a fault the user caused.
-        self._debouncer.note_mount_restart(self._monotonic())
+        return bool(self._mountd.restart(self.account, reason))
 
     def reset_client(self, *, keep_files: bool = True) -> None:
         """Tear the client's own state down and start again.

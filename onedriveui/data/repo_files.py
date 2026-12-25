@@ -56,7 +56,7 @@ __all__ = [
     "record_link", "links_for", "revoke_link",
     "note_notification", "should_show", "suppress_notification",
     "kv_get", "kv_set", "kv_delete",
-    "selection", "set_selection", "excluded_paths",
+    "selection", "set_selection", "replace_excluded", "excluded_paths",
     "set_kfm_folder", "kfm_folders",
     "dialog_seen", "mark_dialog_seen",
     "PIN_MODES", "TRASH_RETENTION_DAYS",
@@ -1280,6 +1280,47 @@ def set_selection(
               item_count, utcnow_iso())
     _w(writer).submit_sync(lambda conn: conn.execute(sql, params), timeout_ms,
                            urgent=False, label="set_selection")
+
+
+def replace_excluded(
+    account_id: str,
+    excluded: Iterable[str],
+    *,
+    writer: DbWriter | None = None,
+    timeout_ms: int = 5_000,
+) -> None:
+    """Make `excluded` the whole set of deselected folders, all or nothing.
+
+    Args:
+        account_id: The account.
+        excluded: The folders to exclude. Any other folder excluded until now is
+            selected again.
+        writer: The writer to submit to.
+        timeout_ms: How long to wait for the commit. A timeout does not cancel
+            the write: it can still land afterwards.
+    """
+    wanted = sorted(set(excluded))
+    sql = ("INSERT INTO folder_selection (account_id, rel_path, selected, "
+           "updated_at) VALUES (?,?,?,?) "
+           "ON CONFLICT(account_id, rel_path) DO UPDATE SET "
+           "  selected = excluded.selected, updated_at = excluded.updated_at")
+
+    def op(conn: sqlite3.Connection) -> None:
+        now = utcnow_iso()
+        restored = set(excluded_paths(account_id, conn=conn)).difference(wanted)
+        # The writer commits a batch even when one operation in it failed, so
+        # a bad row has to undo this operation's own rows.
+        conn.execute("SAVEPOINT replace_excluded")
+        try:
+            conn.executemany(sql, [(account_id, path, 0, now) for path in wanted]
+                             + [(account_id, path, 1, now) for path in restored])
+        except BaseException:
+            conn.execute("ROLLBACK TO replace_excluded")
+            raise
+        finally:
+            conn.execute("RELEASE replace_excluded")
+
+    _w(writer).submit_sync(op, timeout_ms, urgent=False, label="replace_excluded")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

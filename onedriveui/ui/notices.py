@@ -28,7 +28,7 @@ pressed.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from PySide6.QtCore import QObject, Signal
@@ -157,6 +157,8 @@ class NoticeCenter(QObject):
         self._config_get = config_get or (lambda key, default=None: True)
         self._banner: Notice | None = None
         self._dismissed: set[IssueCode] = set()
+        #: Why the mount is unavailable, from its latest issue.
+        self._mount_detail = ""
 
     def connect_bus(self) -> None:
         """Listen for the events that produce notices."""
@@ -174,6 +176,8 @@ class NoticeCenter(QObject):
             return
         if old is new:
             return
+        if facts.mount.value == "up":
+            self._mount_detail = ""
         self.set_banner(self.banner_for(new, facts))
         toast = TOAST_FOR_STATE.get(new)
         if toast is None:
@@ -278,9 +282,11 @@ class NoticeCenter(QObject):
                                           ACTION_LABEL[RecoveryAction.OPEN_WEB]),))
 
         if state is SyncState.ERROR:
-            code = (IssueCode.MOUNT_DEAD if facts.mount.value == "stale"
-                    else IssueCode.UNKNOWN)
-            return self._notice(code, severity="error", actions=(
+            dead = (facts.mount.value == "stale"
+                    or facts.mount_enabled and facts.mount.value == "down")
+            code = IssueCode.MOUNT_DEAD if dead else IssueCode.UNKNOWN
+            return self._notice(code, severity="error",
+                                detail=self._mount_detail if dead else "", actions=(
                 (RecoveryAction.RESTART_MOUNT,
                  ACTION_LABEL[RecoveryAction.RESTART_MOUNT]),))
 
@@ -309,9 +315,10 @@ class NoticeCenter(QObject):
         return None
 
     def _notice(self, code: IssueCode, *, severity: str = "warning",
+                detail: str = "",
                 actions: tuple[tuple[RecoveryAction, str], ...] = (),
                 **fmt: Any) -> Notice:
-        return Notice(code=code, title=issue_title(code, **fmt),
+        return Notice(code=code, title=issue_title(code, **fmt), detail=detail,
                       actions=actions, severity=severity,
                       dismissible=code not in _PERSISTENT)
 
@@ -357,6 +364,10 @@ class NoticeCenter(QObject):
         if issue.account_id != self.account.id:
             return
         self._dismissed.discard(issue.code)
+        if issue.code is IssueCode.MOUNT_DEAD:
+            self._mount_detail = issue.detail
+            if self._banner is not None and self._banner.code is issue.code:
+                self.set_banner(replace(self._banner, detail=issue.detail))
 
     # ═════════════════════════════════════════════════════════════════════════
     # Actions

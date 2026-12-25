@@ -65,7 +65,10 @@ class BisyncCritical(OneDriveUIError):
 
 class SafetyRefusal(OneDriveUIError):
     """Raised by rc/guards.py. This is ALWAYS a bug in the caller, never a
-    user-facing error to be clicked past. It is never caught and swallowed."""
+    user-facing error to be clicked past. It is never caught and swallowed.
+
+    The one exception to "a bug in the caller" is I16, another rclone already
+    mounting this remote: only the user can resolve that, so it is reported."""
 
     def __init__(self, invariant: str, detail: str) -> None:
         self.invariant = invariant

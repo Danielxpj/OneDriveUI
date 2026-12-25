@@ -29,10 +29,11 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from onedriveui import APP_DISPLAY_NAME, USER_AGENT, paths
 from onedriveui.bus import BUS
@@ -128,6 +129,9 @@ _STALE_ERRNOS = frozenset({
 })
 
 _SECONDS_PER_HOUR = 3600
+
+#: How long a restart held up by an upload waits before looking again.
+_RECHECK_LADDER_S = (10, 30, 60)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -289,8 +293,39 @@ def systemctl_status_text(unit: str, *, timeout_s: float = 2.0) -> str:
 # The controller
 # ─────────────────────────────────────────────────────────────────────────────
 
+@dataclass(slots=True)
+class _PendingRestart:
+    """A restart that was accepted and has not happened yet."""
+
+    account: AccountInfo
+    reason: str
+    #: Whether there was a mount when it was requested. If there is none by the
+    #: time it is due, someone took it down and it stays down.
+    was_mounted: bool
+    deferrals: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Probe:
+    """What :meth:`MountController._probe` found."""
+
+    health: MountHealth = MountHealth.DOWN
+    uploads: int = -1
+    serving: bool = False
+    #: Why another rclone process makes this unsafe (I16), or ``""``.
+    conflict: str = ""
+
+
 class MountController(QObject):
-    """Owns one ``onedriveui-mount@<account>.service`` per account."""
+    """Owns one ``onedriveui-mount@<account>.service`` per account.
+
+    Signals:
+        restart_refused: ``(account_id, invariant, detail)`` when a restart was
+            refused, or was dropped after being accepted. ``invariant`` is
+            ``""`` when the reason is not one of them.
+    """
+
+    restart_refused = Signal(str, str, str)
 
     def __init__(self, systemd: SystemdLike, *,
                  options: Callable[[AccountInfo], Mapping[str, Any]] | None = None,
@@ -315,7 +350,8 @@ class MountController(QObject):
                 shape is load-bearing for Microsoft's throttle prioritisation.
             schedule: ``(delay_ms, callback)`` scheduler for the restart ladder.
                 Defaults to ``QTimer.singleShot``; tests pass one that runs the
-                callback inline.
+                callback inline, and the checks before a restart then run inline
+                too instead of on the ``IOPool``.
             parent: Owner, for Qt lifetime.
         """
         super().__init__(parent)
@@ -325,10 +361,12 @@ class MountController(QObject):
             excludes or (lambda _account: ()))
         self._rclone_path = rclone_path
         self._user_agent = user_agent
+        self._inline_checks = schedule is not None
         self._schedule = schedule or (lambda ms, fn: QTimer.singleShot(ms, fn))
         self._endpoints: dict[str, RcEndpoint] = {}
         self._health: dict[str, MountHealth] = {}
         self._restarts: dict[str, list[float]] = {}
+        self._pending: dict[str, _PendingRestart] = {}
 
     def set_excludes_provider(
             self, provider: Callable[[AccountInfo], Sequence[str]]) -> None:
@@ -657,7 +695,10 @@ class MountController(QObject):
             account: The account to mount.
 
         Raises:
-            SafetyRefusal: The argv would have carried a backend option (I1).
+            SafetyRefusal: The argv would have carried a backend option (I1), or
+                another rclone process already mounts this remote (I16), or
+                this account's own mount is still uploading at a previous
+                ``sync_root`` (I3).
             ConfigError: The mount options are internally inconsistent.
             MountLost: The mountpoint exists as a non-directory, so nothing can
                 be mounted there.
@@ -668,12 +709,25 @@ class MountController(QObject):
         # decision — and mounting a remote is not a small side effect.
         if not self.options_for(account).get("enabled", True):
             log.info("mount is disabled for %s; not mounting", account.id)
+            self._pending.pop(account.id, None)
             return
 
         mountpoint = self.mountpoint(account)
         health = self.health(account)
         if health is MountHealth.UP:
             return
+        # Before anything is touched: a refusal must leave no trace.
+        guards.assert_remote_not_mounted_elsewhere(account)
+        if guards.own_mount_elsewhere(account):
+            # The restart below would stop a live VFS at the old mountpoint.
+            uploads = self.uploads_in_progress(account)
+            if uploads != 0:
+                raise SafetyRefusal(
+                    "I3",
+                    f"the mount of {account.id} is still running at its previous "
+                    f"folder and "
+                    + (f"has {uploads} upload(s) in progress" if uploads > 0
+                       else "its uploads could not be read"))
         if health is MountHealth.STALE:
             log.warning("%s is stale (ENOTCONN); clearing it with fusermount3 -uz",
                         mountpoint)
@@ -703,10 +757,11 @@ class MountController(QObject):
         # vfs/refresh, the pinner, the transfer poller — aims at a port nothing
         # is listening on, and the mount looks dead while it is working fine.
         #
-        # Safe here because a healthy mount already returned above: by this
-        # point the mount is DOWN, or was STALE and has just been detached, so
-        # there is no live VFS holding an upload for invariant I3 to protect.
+        # Safe here because a healthy mount already returned above, and one still
+        # running at a previous sync_root was checked for uploads: there is no
+        # live VFS holding an upload for invariant I3 to protect.
         self._systemd.restart(unit)
+        self._pending.pop(account.id, None)      # this restart was that one
 
         ep = RcEndpoint(kind="mount", host="127.0.0.1", port=port, user=user,
                         password=password, mountpoint=str(mountpoint),
@@ -754,6 +809,8 @@ class MountController(QObject):
                        "an upload is in flight")
                     + " — a file mid-upload exists in the VFS cache and nowhere "
                     "else, and -uz would destroy it")
+        # A restart still waiting would bring back what is being taken down.
+        self._pending.pop(account.id, None)
         unit = self.unit_name(account)
         try:
             self._systemd.stop(unit)
@@ -792,53 +849,196 @@ class MountController(QObject):
         except (TypeError, ValueError):
             return -1
 
-    def restart(self, account: AccountInfo, reason: str) -> None:
-        """Restart the mount unit, on the ladder, unless an upload is in flight.
+    def restart(self, account: AccountInfo, reason: str, *,
+                wait_for_uploads: bool = False) -> bool:
+        """Restart the mount unit, on the ladder, never under an upload.
 
         **Invariant I3.** A file being uploaded exists in the VFS cache and
         nowhere else until the upload completes; restarting the mount under it
-        risks exactly the loss that invariant forbids. So this refuses — returns
-        without acting, logging why — while ``uploadsInProgress > 0``, and also
-        when the count cannot be read at all.
+        risks exactly the loss that invariant forbids. So the upload count is
+        read twice: here, and again right before the restart, because an upload
+        can start during the ladder delay. An unreadable count is not zero. A
+        second reading that is not clear postpones the restart and tries again.
 
-        The one exception is a mount that is *already* ``STALE``: an ``ENOTCONN``
-        corpse serves nobody, its uploads are already lost, and only a restart
-        can bring the account back.
+        Two mounts have nothing to protect: a ``STALE`` one, whose uploads are
+        already lost, and one that is ``DOWN`` with neither its unit nor its rc
+        server running.
+
+        There is at most one pending restart per account; asking again joins it.
+        It is dropped if the mount is unmounted, unlinked or disabled meanwhile.
 
         Args:
             account: The account.
             reason: Why, for the log. Recorded verbatim.
+            wait_for_uploads: Wait for uploads to finish instead of refusing.
+                The count is then only read off the GUI thread.
+
+        Returns:
+            True when a restart is scheduled or waiting for uploads, False when
+            it was refused; :attr:`restart_refused` then says why.
 
         The ladder is :data:`~onedriveui.constants.MOUNT_RESTART_LADDER_S`
         (10 s / 30 s / 2 m / 10 m), capped at
-        :data:`~onedriveui.constants.MOUNT_RESTART_MAX_PER_HOUR` attempts per
-        hour, after which this returns without acting.
+        :data:`~onedriveui.constants.MOUNT_RESTART_MAX_PER_HOUR` restarts per
+        hour. Only a restart that is carried out counts.
         """
-        health = self.health(account)
-        if health is not MountHealth.STALE:
-            pending = self.uploads_in_progress(account)
-            if pending != 0:
-                log.warning(
-                    "refusing to restart the mount for %s (%s): %s — invariant I3 "
-                    "forbids disturbing an upload that exists nowhere else",
-                    account.id, reason,
-                    f"uploadsInProgress={pending}" if pending > 0
-                    else "vfs/stats could not be read")
-                return
+        if not self.options_for(account).get("enabled", True):
+            log.info("mount is disabled for %s; not restarting (%s)",
+                     account.id, reason)
+            self._pending.pop(account.id, None)
+            return False
+
+        mounted = self.health(account) is not MountHealth.DOWN
+        waiting = self._pending.get(account.id)
+        if waiting is not None:
+            log.info("a restart of the mount for %s is already pending; joining "
+                     "it (%s)", account.id, reason)
+            waiting.account = account
+            waiting.was_mounted = waiting.was_mounted and mounted
+            return True
+
+        if wait_for_uploads:
+            conflict, hold = self._conflict(account), ""
+        else:
+            probe = self._probe(account)
+            conflict = probe.conflict
+            hold = "" if conflict else self._upload_hold(account, probe)
+        if conflict or hold:
+            log.warning("refusing to restart the mount for %s (%s): %s",
+                        account.id, reason, conflict or hold)
+            self.restart_refused.emit(account.id, "I16" if conflict else "I3",
+                                      conflict or hold)
+            return False
 
         history = self._prune_restarts(account.id)
         if len(history) >= MOUNT_RESTART_MAX_PER_HOUR:
             log.error("refusing to restart the mount for %s (%s): already %d "
                       "restarts this hour", account.id, reason, len(history))
-            return
+            self.restart_refused.emit(account.id, "",
+                                      f"{len(history)} restarts in an hour")
+            return False
 
         delay_s = MOUNT_RESTART_LADDER_S[
             min(len(history), len(MOUNT_RESTART_LADDER_S) - 1)]
-        history.append(time.monotonic())
-        unit = self.unit_name(account)
         log.warning("restarting %s in %ds (%s); attempt %d this hour",
-                    unit, delay_s, reason, len(history))
-        self._schedule(int(delay_s * 1000), lambda: self._do_restart(account))
+                    self.unit_name(account), delay_s, reason, len(history) + 1)
+        pending = _PendingRestart(account, reason, mounted)
+        self._pending[account.id] = pending
+        self._schedule(int(delay_s * 1000), lambda: self._recheck(pending))
+        return True
+
+    @staticmethod
+    def _conflict(account: AccountInfo) -> str:
+        """Why another rclone process forbids mounting (I16), or ``""``."""
+        try:
+            guards.assert_remote_not_mounted_elsewhere(account)
+        except SafetyRefusal as refusal:
+            return str(refusal)
+        return ""
+
+    def _probe(self, account: AccountInfo) -> _Probe:
+        """Everything a restart has to know first. Blocking; touches no Qt."""
+        conflict = self._conflict(account)
+        if conflict:
+            return _Probe(conflict=conflict)
+        health = is_live(self.mountpoint(account))
+        if health is MountHealth.STALE:
+            return _Probe(health=health, uploads=0)
+        uploads = self.uploads_in_progress(account)
+        return _Probe(health=health, uploads=uploads,
+                      serving=uploads >= 0 or self.is_serving(account))
+
+    def _is_gone(self, account: AccountInfo, probe: _Probe) -> bool:
+        """No mount, no rc server, no running unit: there is no VFS at all."""
+        if probe.health is not MountHealth.DOWN or probe.serving:
+            return False
+        try:
+            return not self._systemd.is_active(self.unit_name(account))
+        except Exception:                                      # noqa: BLE001
+            log.debug("could not read the unit state for %s", account.id,
+                      exc_info=True)
+            return False
+
+    def _upload_hold(self, account: AccountInfo, probe: _Probe) -> str:
+        """Why invariant I3 forbids a restart right now, or ``""``."""
+        if probe.uploads > 0:
+            return (f"uploadsInProgress={probe.uploads} — invariant I3 forbids "
+                    f"disturbing an upload that exists nowhere else")
+        if probe.uploads < 0 and not self._is_gone(account, probe):
+            return ("vfs/stats could not be read, so an upload may be in "
+                    "flight (invariant I3)")
+        return ""
+
+    def _is_current(self, pending: _PendingRestart) -> bool:
+        """Is this restart still wanted? Unmounting removes it."""
+        account = pending.account
+        if self._pending.get(account.id) is not pending:
+            return False
+        if self.options_for(account).get("enabled", True):
+            return True
+        log.info("mount was disabled for %s; dropping its restart", account.id)
+        del self._pending[account.id]
+        return False
+
+    def _recheck(self, pending: _PendingRestart) -> None:
+        """The deferred half of :meth:`restart`: probe again, then decide."""
+        if not self._is_current(pending):
+            return
+        account = pending.account
+        if self._inline_checks:
+            self._settle(pending, self._probe(account))
+            return
+        # Recovering an endpoint logs and saves it, so do that on this thread;
+        # the worker then finds it cached.
+        self.endpoint(account)
+        from onedriveui.platform import iopool
+
+        iopool.instance().submit(
+            self._probe, account, kind="rc",
+            on_done=lambda probe: self._settle(pending, probe),
+            on_error=lambda exc: self._defer(pending, f"the check failed: {exc}"))
+
+    def _settle(self, pending: _PendingRestart, probe: _Probe) -> None:
+        """Restart, postpone or drop, from what the probe found."""
+        if not self._is_current(pending):
+            return
+        account = pending.account
+        if probe.conflict:
+            log.error("dropping the restart of the mount for %s (%s): %s",
+                      account.id, pending.reason, probe.conflict)
+            del self._pending[account.id]
+            self.restart_refused.emit(account.id, "I16", probe.conflict)
+            return
+        if pending.was_mounted and self._is_gone(account, probe):
+            log.info("the mount for %s was taken down while its restart waited; "
+                     "leaving it down", account.id)
+            del self._pending[account.id]
+            try:
+                # It may be systemd that is about to restart it, after a crash.
+                self.rewrite_unit(account)
+            except Exception:  # noqa: BLE001 - the next restart renders it
+                log.warning("could not re-render the unit for %s", account.id,
+                            exc_info=True)
+            return
+        hold = self._upload_hold(account, probe)
+        if hold:
+            self._defer(pending, hold)
+            return
+        del self._pending[account.id]
+        self._prune_restarts(account.id).append(time.monotonic())
+        self._do_restart(account)
+
+    def _defer(self, pending: _PendingRestart, why: str) -> None:
+        """Try a pending restart again later. Costs none of the hourly budget."""
+        if not self._is_current(pending):
+            return
+        delay_s = _RECHECK_LADDER_S[
+            min(pending.deferrals, len(_RECHECK_LADDER_S) - 1)]
+        log.log(logging.DEBUG if pending.deferrals else logging.WARNING,
+                "postponing the restart of the mount for %s (%s) by %ds: %s",
+                pending.account.id, pending.reason, delay_s, why)
+        pending.deferrals += 1
+        self._schedule(int(delay_s * 1000), lambda: self._recheck(pending))
 
     def rewrite_unit(self, account: AccountInfo) -> bool:
         """Re-render this account's unit from the current mount options.
@@ -875,22 +1075,32 @@ class MountController(QObject):
         return True
 
     def _do_restart(self, account: AccountInfo) -> None:
-        """The deferred half of :meth:`restart`, after the ladder delay."""
+        """Restart the unit now. :meth:`_settle` has made the safety checks."""
         mountpoint = self.mountpoint(account)
-        if is_live(mountpoint) is MountHealth.STALE:
-            fusermount_unmount(mountpoint, lazy=True)
+        health = is_live(mountpoint)
         unit = self.unit_name(account)
+        rendered = True
         try:
             # Pick up any settings changed since the unit was written. Without
             # this a restart is a no-op as far as configuration goes.
-            self.rewrite_unit(account)
+            rendered = self.rewrite_unit(account)
         except Exception:  # noqa: BLE001 - restart with the old argv beats not
             log.warning("could not re-render %s; restarting it as it is", unit,
                         exc_info=True)
         try:
+            if not rendered and health is not MountHealth.UP:
+                # Never provisioned, because the first attempt was refused.
+                self.ensure_mounted(account)
+                return
+            if health is MountHealth.STALE:
+                fusermount_unmount(mountpoint, lazy=True)
+            elif health is MountHealth.DOWN:
+                mountpoint.mkdir(parents=True, exist_ok=True)
             self._systemd.restart(unit)
-        except Exception:                                      # noqa: BLE001
+        except Exception as exc:                               # noqa: BLE001
             log.error("restarting %s failed", unit, exc_info=True)
+            self.restart_refused.emit(
+                account.id, getattr(exc, "invariant", ""), str(exc))
             return
         self._health[account.id] = MountHealth.STARTING
         BUS.mount_health.emit(account.id, MountHealth.STARTING)
@@ -903,7 +1113,7 @@ class MountController(QObject):
         return history
 
     def restarts_this_hour(self, account: AccountInfo) -> int:
-        """How many restarts have been scheduled for ``account`` in the last hour."""
+        """How many restarts of ``account`` were carried out in the last hour."""
         return len(self._prune_restarts(account.id))
 
     def is_serving(self, account: AccountInfo) -> bool:

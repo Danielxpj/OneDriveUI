@@ -54,7 +54,7 @@ from onedriveui.models import (
     TokenHealth,
     utcnow_iso,
 )
-from onedriveui.strings import issue_title
+from onedriveui.strings import issue_title, mount_problem
 from onedriveui.sync.preflight import Violation
 
 log = logging.getLogger(__name__)
@@ -218,7 +218,7 @@ class IssueEngine(QObject):
         """
         if facts.mount is MountHealth.STALE:
             self.raise_issue(IssueCode.MOUNT_DEAD,
-                             detail="the FUSE mount stopped responding")
+                             detail=mount_problem("stale"))
         if facts.token is TokenHealth.EXPIRED:
             self.raise_issue(IssueCode.AUTH_EXPIRED)
         elif facts.token is TokenHealth.MFA:
@@ -286,7 +286,7 @@ class IssueEngine(QObject):
                            AUTO_RESOLVE[IssueCode.QUOTA_EXCEEDED]))
         if not facts.out_of_space:
             healed.append((IssueCode.DISK_FULL, AUTO_RESOLVE[IssueCode.DISK_FULL]))
-        if facts.mount is MountHealth.UP:
+        if facts.mount is MountHealth.UP or not facts.mount_enabled:
             healed.append((IssueCode.MOUNT_DEAD, AUTO_RESOLVE[IssueCode.MOUNT_DEAD]))
         if facts.daemon_rcd is DaemonHealth.UP and facts.network.value == "online":
             healed.append((IssueCode.NETWORK_UNREACHABLE,
@@ -443,8 +443,8 @@ class IssueEngine(QObject):
         if self._supervisor is None:
             log.warning("no supervisor wired; %s was not performed", action.value)
             return False
-        self._supervisor.do(action, issue=issue, **kw)
-        return True
+        # Only an explicit False is a refusal; most actions answer nothing.
+        return self._supervisor.do(action, issue=issue, **kw) is not False
 
     def _fix_sign_in(self, issue, **kw):
         return self._via_supervisor(RecoveryAction.SIGN_IN, issue, **kw)

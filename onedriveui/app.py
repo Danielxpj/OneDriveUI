@@ -170,6 +170,8 @@ class Engine:
     desired_bandwidth: Any = None
     #: Whether `attach_live()` has already pushed that limit to the daemons.
     _bandwidth_applied: bool = False
+    #: Why `bring_up()` could not mount, for `Application.start()` to report.
+    mount_problem: Exception | None = None
 
     def state(self) -> SyncState:
         if self.supervisor is None:
@@ -202,6 +204,7 @@ class Engine:
         is polling while it waits.
         """
         errors: list[str] = []
+        self.mount_problem = None
         rcd = self.services.get("rcd")
         if rcd is not None:
             try:
@@ -216,6 +219,7 @@ class Engine:
                 mountd.ensure_mounted(self.account)
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"mount: {exc}")
+                self.mount_problem = exc
                 log.error("could not mount %s", self.account.id, exc_info=True)
 
         self.attach_live()
@@ -576,6 +580,30 @@ def _mount_options(cfg: Any, account: AccountInfo) -> dict[str, Any]:
     return {f: getattr(section, f) for f in getattr(section, "__slots__", ())}
 
 
+def _remount_for_selection(mountd: Any, account: AccountInfo) -> bool | None:
+    """Restart a running mount so it reads the new "Choose folders" rules.
+
+    Returns:
+        True when the restart is scheduled or waiting for uploads, False when it
+        was refused, None when nothing is mounted — which must stay that way.
+    """
+    from onedriveui.models import MountHealth
+
+    try:
+        # Now as well as at the restart: if this client quits while waiting for
+        # an upload, systemd still starts the next mount with the new rules.
+        mountd.rewrite_unit(account)
+    except Exception:  # noqa: BLE001 - the restart renders it again
+        log.warning("could not re-render the mount unit for %s", account.id,
+                    exc_info=True)
+    if not mountd.options_for(account).get("enabled", True):
+        return None
+    if mountd.health(account) is MountHealth.DOWN:
+        return None
+    return bool(mountd.restart(account, "the folder selection changed",
+                               wait_for_uploads=True))
+
+
 def _scan_cache(pool: Any, filestate: Any, ipc: Any) -> None:
     """Walk the VFS cache into ``cache_index``, then repaint the file manager.
 
@@ -761,7 +789,7 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     # "Unlink this PC" showed its confirmation and unlinked nothing.
     selective = SelectiveSync(account, writer=writer,
                               evict=lambda rel: pinner.free_up_space(rel),
-                              remount=lambda: mountd.rewrite_unit(account))
+                              remount=lambda: _remount_for_selection(mountd, account))
     # Both halves of "Choose folders", which reached rclone through neither
     # until now. `as_mount_excludes()` had no caller in the product at all, and
     # `build_argv()` took no rules, so unticking a folder evicted its cache and
@@ -823,7 +851,16 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     # reference is how a fix offered by an issue reaches the same guards as the
     # identical menu item.
     issues._supervisor = supervisor
+    # Without this "Stop syncing this item" was handed back and forth between
+    # `IssueEngine` and `do()`, and recorded nothing.
+    issues._selective = selective
     engine_ref["supervisor"] = supervisor
+
+    def on_restart_refused(acc_id: str, invariant: str, detail: str) -> None:
+        if acc_id == account.id:
+            supervisor.report_mount_problem(invariant, detail)
+
+    mountd.restart_refused.connect(on_restart_refused)
 
     # Whether this account is meant to have a mount at all. Without it an
     # account whose mount is deliberately off reports the mount as DOWN for
@@ -1098,9 +1135,15 @@ class Application:
             # paused account kept polling the mount two or three times a second
             # to watch a queue that is deliberately not moving.
             BUS.state_changed.connect(
-                lambda _old, new, _facts, e=engine: self._on_state_paused(new, e))
+                lambda _old, new, facts, e=engine: self._on_state_paused(
+                    new, facts, e))
             for problem in engine.bring_up():
                 log.warning("%s did not come up — %s", account.id, problem)
+            if engine.mount_problem is not None:
+                # Its Reconnect button is the only thing that tries again.
+                engine.supervisor.report_mount_problem(
+                    getattr(engine.mount_problem, "invariant", ""),
+                    str(engine.mount_problem))
             engine.supervisor.start()
 
     def _run_wizard(self) -> None:
@@ -1201,8 +1244,10 @@ class Application:
         wizard.raise_()
         wizard.activateWindow()
 
-    def _on_state_paused(self, state: Any, engine: Any) -> None:
+    def _on_state_paused(self, state: Any, facts: Any, engine: Any) -> None:
         """Tell this account's pollers whether sync is paused."""
+        if facts.account_id and facts.account_id != engine.account.id:
+            return
         paused = state in _PAUSED_STATES
         for name in ("stats", "vfs_probe"):
             poller = engine.services.get(name)

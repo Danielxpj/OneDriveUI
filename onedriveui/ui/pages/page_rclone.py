@@ -591,30 +591,18 @@ class RclonePage(QWidget):
         self._apply.setEnabled(False)
         self._apply.setText(SETTINGS.RC_RESTARTING)
         try:
-            self._supervisor.do(RecoveryAction.RESTART_MOUNT)
+            accepted = self._supervisor.do(RecoveryAction.RESTART_MOUNT)
         except Exception:  # noqa: BLE001 - a refusal is reported, not raised
             log.warning("the mount restart was refused", exc_info=True)
             self._apply.setEnabled(True)
             self._apply.setText(SETTINGS.RC_APPLY)
             return
 
-        # `do()` returns nothing whether the restart happened or was refused —
-        # invariant I3 declines while an upload is in flight, and the ladder
-        # declines after too many restarts in an hour. Clearing the notice
-        # unconditionally told the user their settings were live when they may
-        # not be, so the mount's own health is what decides.
         self._apply.setText(SETTINGS.RC_APPLY)
-        mountd = self._services.get("mountd")
-        restarting = True
-        if mountd is not None:
-            try:
-                from onedriveui.models import MountHealth
-
-                restarting = mountd.health(self.account) is not MountHealth.UP
-            except Exception:  # noqa: BLE001 - assume it took
-                restarting = True
-        if not restarting:
-            # Still UP and serving: the restart did not happen.
+        if not accepted:
+            # Refused: an upload is in flight (I3), another rclone holds the
+            # remote (I16), or there were too many restarts this hour. The
+            # settings are not live, so the notice stays.
             self._apply.setEnabled(True)
             return
         self._dirty.clear()

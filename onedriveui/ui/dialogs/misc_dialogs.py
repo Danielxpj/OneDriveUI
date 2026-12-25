@@ -67,10 +67,13 @@ class ChooseFoldersDialog(BaseDialog):
     turns that into a number, which is the difference between a decision the
     user can make and one they can only guess at.
 
-    Nothing is removed until a resync has succeeded, and even then it goes to the
-    trash — but that is a promise the dialog can make because
-    :meth:`~onedriveui.sync.selective.SelectiveSync.apply` enforces it, not
-    because the wording is soothing.
+    The tree fills after the dialog opens, so it starts out loading with Save
+    disabled. Only :meth:`mark_loaded` enables it: an empty tree reads as
+    "nothing is excluded", and saving that would re-select every folder.
+
+    A dash marks a folder that is synced except for something inside it.
+    Checking that folder brings everything inside it back; leaving it alone
+    keeps the inner exclusions exactly as they were.
     """
 
     def __init__(self, *, preview: Any = None,
@@ -91,6 +94,11 @@ class ChooseFoldersDialog(BaseDialog):
         self._tree = FolderTree(holder)
         column.addWidget(self._tree)
 
+        self._loaded = False
+        self._status = QLabel(DIALOG.CHOOSE_FOLDERS_LOADING, holder)
+        self._status.setWordWrap(True)
+        column.addWidget(self._status)
+
         if preview is not None and getattr(preview, "trashed", None):
             # The number, not the warning: "some folders will be removed" and
             # "12 431 files (48 GB) go to the trash" are different decisions.
@@ -101,13 +109,36 @@ class ChooseFoldersDialog(BaseDialog):
             column.addWidget(cost)
 
         self.set_content(holder)
+        self.primary_button().setEnabled(False)
 
     @property
     def tree(self) -> FolderTree:
         return self._tree
 
+    @property
+    def loaded(self) -> bool:
+        """Has the listing arrived? Until then the tree means nothing."""
+        return self._loaded
+
+    def mark_loaded(self) -> None:
+        """The tree is complete: explain it if needed, and allow Save."""
+        if not self._tree.topLevelItemCount():
+            note = DIALOG.CHOOSE_FOLDERS_EMPTY
+        elif self._tree.partial_paths():
+            note = DIALOG.CHOOSE_FOLDERS_PARTIAL
+        else:
+            note = ""
+        self._status.setText(note)
+        self._status.setVisible(bool(note))
+        self._loaded = True
+        self.primary_button().setEnabled(True)
+
+    def mark_failed(self) -> None:
+        """The listing failed: say so, and leave Save disabled."""
+        self._status.setText(DIALOG.CHOOSE_FOLDERS_FAILED)
+
     def approved(self) -> bool:
-        return self.result_choice is DialogResult.PRIMARY
+        return self._loaded and self.result_choice is DialogResult.PRIMARY
 
 
 class VaultDialog(BaseDialog):

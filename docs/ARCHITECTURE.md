@@ -207,6 +207,7 @@ These are enforced in code by `onedriveui/rc/guards.py`, which raises `SafetyRef
 | **I13** | `- *.partial` is always present in the filters file, and bisync is stopped only with `SIGINT`. | A `SIGKILL` mid-transfer leaves `<name>.<hash>.partial` at the destination, which the next run syncs back as a genuine new file **[V]**. |
 | **I14** | The rc password, the OAuth token, `config/dump` and `config/get` output never reach a log or a diagnostics bundle. | `config/dump` and `config/get` return the refresh token **in the clear** **[V]**. Use `rclone config redacted`. |
 | **I15** | `--resync` is never run on a schedule; it requires an answered `decisions` row. | `--resync` only copies, never deletes: a scheduled resync resurrects deleted files forever and leaves renamed duplicates on both sides. |
+| **I16** | A remote is never mounted while an rclone process outside the account's own unit already mounts an overlapping part of it, at any mountpoint. | Each VFS trusts its own directory cache. A rename made against a stale listing deletes the destination and then fails to move the source; that destroyed a real file **[V]**. |
 
 ---
 
