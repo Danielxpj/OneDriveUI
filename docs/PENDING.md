@@ -134,7 +134,7 @@ tenías. Dos montajes del mismo remoto tienen cada uno su propia caché de direc
 del otro; renombrar en uno deja al otro con el listado viejo durante `--dir-cache-time`. Un renombrado
 hecho contra ese listado viejo hace lo que rclone siempre hace al sobreescribir: borra el destino y
 luego mueve el origen. El borrado llega al servidor; el movimiento falla con `itemNotFound`. Así se
-perdió `LEY CANNABIS obsoleta.docx` el 2026-09-01. El subdirectorio no elimina el peligro —es
+perdió un documento real el 2026-09-01. El subdirectorio no elimina el peligro —es
 inherente a dos montajes de una cuenta— lo encierra en una carpeta que existe para pruebas. El script
 además baja `dir_cache_time_s` de una hora a un minuto, para que la ventana de desacuerdo sea corta.
 

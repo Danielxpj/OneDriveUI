@@ -16,7 +16,7 @@
 # fifteen minutes ago. Net result: a real file deleted from the real account,
 # and nothing put back.
 #
-# That is what happened on 2026-09-01 to `LEY CANNABIS obsoleta.docx`.
+# That is what happened on 2026-09-01 to a real document.
 #
 # So this version mounts an ALIAS remote pointing at ONE SUBFOLDER:
 #
