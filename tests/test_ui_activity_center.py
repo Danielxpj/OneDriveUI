@@ -157,7 +157,7 @@ def test_the_flyout_is_frameless_translucent_and_keeps_its_compositor_shadow(cen
     """`Qt.NoDropShadowWindowHint` is deliberately NOT set: it exists to stop a
     second shadow when a widget draws its own, and this one does not — a Fluent
     `shadow16` would need 32 px of reserved margin on every side and the frame
-    is specified as exactly 360 px wide."""
+    is specified as exactly 480 px wide."""
     window = centre()
     flags = window.windowFlags()
     assert flags & Qt.WindowType.FramelessWindowHint
@@ -166,17 +166,17 @@ def test_the_flyout_is_frameless_translucent_and_keeps_its_compositor_shadow(cen
     assert window.graphicsEffect() is None
 
 
-def test_the_flyout_is_exactly_360_px_wide(centre):
+def test_the_flyout_is_exactly_480_px_wide(centre):
     """`constants.ACTIVITY_CENTER_WIDTH`, verbatim, and it never resizes."""
     window = centre()
-    assert ActivityCenter.WIDTH == ACTIVITY_CENTER_WIDTH == 360
-    assert window.width() == 360
-    assert window.minimumWidth() == window.maximumWidth() == 360
+    assert ActivityCenter.WIDTH == ACTIVITY_CENTER_WIDTH == 480
+    assert window.width() == 480
+    assert window.minimumWidth() == window.maximumWidth() == 480
     window.adjust_height()
     window.show()
     QApplication.instance().processEvents()
-    assert window.width() == 360
-    assert window.surface().width() == 360
+    assert window.width() == 480
+    assert window.surface().width() == 480
 
 
 def test_the_rounded_body_is_a_child_frame(centre):

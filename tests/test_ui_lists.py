@@ -307,9 +307,9 @@ def _hscroll_probe(qapp, delegate_class) -> tuple[bool, int]:
 
     The sequence is the Activity Center's own lifecycle, and it is what closes
     the feedback loop: the list is shown while it is short, so there is no
-    vertical scrollbar and the viewport is the full 360 px; the delegate is
-    asked how wide a row is and answers 360; then transfers arrive, the vertical
-    scrollbar appears and takes 12 px, and the cached 360 px row no longer fits.
+    vertical scrollbar and the viewport is the full 480 px; the delegate is
+    asked how wide a row is and answers 480; then transfers arrive, the vertical
+    scrollbar appears and takes 12 px, and the cached 480 px row no longer fits.
     """
     view = QListView()
     model = QStandardItemModel()

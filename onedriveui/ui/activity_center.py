@@ -17,7 +17,7 @@ at `constants.ACTIVITY_CENTER_WIDTH`, placed by us at the bottom-right of the
 work area. It carries **no** `QGraphicsDropShadowEffect` and deliberately does
 **not** set `Qt.NoDropShadowWindowHint`: the effect paints inside the widget it
 is attached to, so a Fluent `shadow16` would cost 32 px of reserved margin on
-every side and the frame is specified as exactly 360 px wide. A real top-level
+every side and the frame is specified as exactly 480 px wide. A real top-level
 window has a compositor to draw its elevation — that hint exists only to stop a
 *second* shadow when a widget draws its own, which is not the case here.
 
@@ -359,7 +359,7 @@ def _wrapping_policy() -> QSizePolicy:
 # ═════════════════════════════════════════════════════════════════════════════
 
 class ActivityCenter(QWidget):
-    """The 360 px flyout: header, status, storage, banner, activity, footer.
+    """The 480 px flyout: header, status, storage, banner, activity, footer.
 
     The header is rendered from `AccountInfo` and is **never** touched by
     :meth:`set_state`. That is not a convention — it is the mechanism behind
@@ -393,7 +393,7 @@ class ActivityCenter(QWidget):
     #: The window was dismissed (Esc, or a close).
     dismissed = Signal()
 
-    #: Verbatim from `constants`: the flyout never resizes horizontally.
+    #: From `constants`: the flyout never resizes horizontally.
     WIDTH: int = ACTIVITY_CENTER_WIDTH
     #: Content-driven between these, with the activity list taking the slack. A
     #: small screen lowers both; see :meth:`preferred_height`.

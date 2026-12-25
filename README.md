@@ -88,7 +88,7 @@ The first run is the setup wizard — Windows' own, minus the three screens that
 |---|---|
 | **Tray icon** | A StatusNotifierItem with ten distinct states and an eight-frame spinner — synced, syncing, paused, offline, error, and the rest |
 | **Files On-Demand** | `rclone mount --vfs-cache-mode full` plus a real pin table: **online-only**, **locally available**, **always keep on this device** — the same three states Windows has |
-| **Activity Center** | The 360 px flyout, as a normal window: what is uploading, what failed, what changed |
+| **Activity Center** | The 480 px flyout, as a normal window: what is uploading, what failed, what changed |
 | **Settings** | 1024×720, five pages: Sync, Account, Notifications, rclone engine, About — including the 28 mount parameters, with the exact command line they produce |
 | **File manager** | Emblems, a **Status** column and a OneDrive submenu in **Nautilus** (GNOME Files) |
 | **Notifications** | Desktop toasts with action buttons, over `org.freedesktop.Notifications` |

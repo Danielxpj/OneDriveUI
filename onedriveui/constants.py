@@ -152,7 +152,9 @@ WEB_RESTORE = "https://onedrive.live.com/RestoreYourOneDrive"
 WEB_GET_MORE_STORAGE = "https://www.microsoft.com/microsoft-365/onedrive/compare-onedrive-plans"
 
 # ── Windows 11 metrics reproduced verbatim ──────────────────────────────────
-ACTIVITY_CENTER_WIDTH = 360
+#: The exception: Windows has 360. There the flyout hangs off the tray icon; here it
+#: is a window of its own, so it takes the room file names and folders need.
+ACTIVITY_CENTER_WIDTH = 480
 ACTIVITY_CENTER_HEADER_H = 64
 ACTIVITY_CENTER_STORAGE_H = 56
 ACTIVITY_CENTER_FOOTER_H = 48
