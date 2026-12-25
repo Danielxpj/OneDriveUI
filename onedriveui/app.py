@@ -48,6 +48,7 @@ from onedriveui import applog, config, paths
 from onedriveui.bus import BUS
 from onedriveui.compose.build import build_engine
 from onedriveui.compose.engine import LIVE_POLLERS, Engine
+from onedriveui.compose.ipc_bridge import stop_ipc
 from onedriveui.compose.projections import _bandwidth_state
 from onedriveui.compose.service_manager import SystemdAdapter  # noqa: F401 - re-exported
 from onedriveui.data import db
@@ -601,7 +602,14 @@ class Application:
     def quit(self) -> None:
         """Stop every engine and leave the loop."""
         log.info("shutting down")
-        # ARCHITECTURE §7.5, in order. `engine.stop()` rather than
+        # ARCHITECTURE §7.5, in order. The Nautilus socket first: a command that
+        # arrived later would reach an engine already taken apart.
+        try:
+            stop_ipc()
+        except Exception:  # noqa: BLE001 - we are exiting either way
+            log.debug("could not stop the IPC server", exc_info=True)
+
+        # Step 1: `engine.stop()` rather than
         # `engine.supervisor.stop()`: the engine also stops the transfer poller
         # and the VFS probe, each of which owns a QTimer and may have a request
         # in flight. Stopping only the supervisor left both polling the mount

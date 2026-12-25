@@ -16,7 +16,9 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 2. **Tests desactualizados.** La suite no se ha ejecutado con los últimos cambios. Hay tests que
    describen un comportamiento que ya no existe: `tests/test_selective.py` todavía exige el
    `--resync` de bisync, que se borró, y que sin él "Elegir carpetas" se niegue a guardar;
-   `tests/test_ui_settings.py` espera cuatro secciones en Configuración y hay cinco.
+   `tests/test_ui_settings.py` espera cuatro secciones en Configuración y hay cinco; y dos tests de
+   `TestMountExcludes` en `tests/test_selective.py` esperan una regla por elemento excluido y ahora
+   son dos, una de fichero y otra de carpeta.
 3. **"Elegir carpetas" está sin probar contra un montaje real**, y sin tests propios para lo nuevo:
    Guardar desactivado hasta que llega el listado, las exclusiones anidadas que el diálogo no
    muestra, y el reinicio del montaje que espera a que terminen las subidas.
@@ -29,12 +31,15 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 8. **La extensión en un Nautilus real**: `onedriveui --install-extension`, luego `nautilus -q`, y
    comprobar emblemas, columna Estado y menú contextual con `NAUTILUS_PYTHON_DEBUG=misc`. El tema del
    usuario es breeze-dark, que no conoce `emblem-onedriveui-*`, así que depende del respaldo hicolor.
-9. **"Dejar de sincronizar este elemento" no sirve para un fichero suelto.** `exclude_rule()` termina
-   siempre la regla en `/`, que en rclone sólo casa con directorios. Además la exclusión queda
-   anotada, pero no llega al montaje hasta que se guarda "Elegir carpetas" o el montaje se reinicia.
-10. **`WEB_RESTORE` es una constante muerta.** Su sitio natural es el botón primario del diálogo de
-    borrado masivo ("Restore files"), que hoy cierra el diálogo y no lleva a ninguna parte. Decisión
-    pendiente: cablearlo (restaurar primero desde nuestra papelera, la web como salida) o borrarla.
+9. **"Dejar de sincronizar este elemento" está sin probar contra un montaje real.** Hay que comprobar
+   que un fichero y una carpeta excluidos desaparecen, incluso con espacios, comillas, `%`, `$` o
+   corchetes en el nombre; que el montaje se reinicia solo, un minuto después como pronto y sin
+   subidas en curso; y que un fichero excluido en la raíz sale en "Elegir carpetas" y se puede
+   recuperar ahí. `unit_quote()` y el reparto de `extra_args` en `build_argv()` no tienen tests.
+10. **El diálogo de borrado masivo no se abre desde ninguna parte.** Nada escucha
+    `BUS.decision_required`, así que ni su botón "Restore files" ni `WEB_RESTORE` llegan al usuario.
+    La constante sigue porque está en `docs/CONTRACTS.md`. Decisión pendiente: recuperar ese aviso o
+    borrar el diálogo y la constante.
 11. **El reparto de `app.py`, `config.py`, `rc/vfs.py` y `widgets/lists.py` no se ha ejecutado.** Sólo se
     ha comprobado leyendo el código. Lo primero que hay que probar es un arranque normal y un primer
     inicio completo: asistente, inicio de sesión, cuenta guardada y motor en marcha.
@@ -46,29 +51,20 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 Ninguno está corregido ni reproducido con la aplicación en marcha. La causa de todos se ha confirmado
 leyendo el código.
 
-- **"Acerca de" no muestra la versión de rclone.** `AboutPage._rclone_version()` llama a
-  `ops.core_version()` sin el argumento obligatorio `ep`, y el `except` se traga el error.
-- **"No volver a mostrar" no sirve de nada.** La respuesta se guarda, pero nadie llama a
-  `was_dismissed()` antes de abrir el diálogo.
-- **Hay opciones de rclone que no avisan de que hace falta reiniciar.** A `RESTART_REQUIRED_KEYS` le
-  faltan once claves de la página que también son argumentos del montaje: `attr_timeout_ms`,
-  `read_chunk_size_limit_mb`, `tpslimit`, `tpslimit_burst`, `retries`, `low_level_retries`,
-  `fast_fingerprint`, `file_perms`, `dir_perms`, `cache_dir` y `extra_args`.
-- **El tamaño de bloque de subida pide reiniciar aunque el valor no haya cambiado**, o no se haya podido
-  guardar en `config.json`: `RclonePage._write_backend()` no mira el resultado de `_write()`.
-- **El límite de ancho de banda reescribe `config.json` en cada paso del control**, porque usa
-  `valueChanged` y no `editingFinished`.
-- **Con varias cuentas, el Centro de actividad puede enseñar la cuota de otra.** `BUS.quota_updated` no
-  lleva el id de la cuenta y la ventana pinta la que llegue.
-- **Con varias cuentas, cada orden de Nautilus llega a todas.** `_wire_ipc()` conecta la señal una vez
-  por cuenta: pausar o reanudar afecta a todas, y una acción sobre un fichero deja un aviso "is outside"
-  por cada cuenta que no es la suya.
-- **La tarjeta "Manage backup" no hace nada.** Se puede pulsar, pero su clic no está conectado.
-- **El socket de Nautilus queda en disco al salir.** Nadie llama a `IpcServer.stop()`; el siguiente
-  arranque lo limpia.
-- **Textos que parecen copiados de otro sitio.** `StopBackupDialog`, que hoy no se abre desde ninguna
-  parte, usa el aviso de "Elegir carpetas"; el coste en "Elegir carpetas" usa el texto de liberar
-  espacio; y la tarjeta de diagnóstico de "Acerca de" se titula "Where are my files".
+- **Los límites de ancho de banda no se aplican.** Los controles guardan `download_kb` y `upload_kb`,
+  pero `_bandwidth_state()` sólo los usa con `limit_download` activado o `upload_mode` en `"limit"`, y
+  ningún control pone esos valores. Hay que decidir cómo se activa y se quita cada límite.
+- **Dos interruptores de la página de rclone no hacen nada**: `mount.allow_other` y `mount.links`.
+  `build_argv()` nunca los pasa. Decisión pendiente: desactivarlos con su motivo o quitarlos.
+- **Una exclusión se puede quedar sin aplicar si se cierra la aplicación antes del reinicio del
+  montaje.** Queda guardada, pero el montaje que sigue vivo conserva las reglas viejas hasta su próximo
+  reinicio. Si vino de "Dejar de sincronizar", guardar en "Elegir carpetas" vuelve a pedirlo; si vino
+  de "Elegir carpetas", guardar otra vez sin cambios no.
+- **"Dejar de sincronizar este elemento" no avisa** de que el elemento desaparecerá de la carpeta ni de
+  que el montaje se reiniciará, lo que corta un momento los ficheros abiertos.
+- **Hay trabajo que bloquea la interfaz**: "Descargar todo" y "Liberar espacio" sobre toda la unidad, y
+  el informe de diagnóstico. Este último, además, sólo dice en el log dónde se ha guardado.
+- **`--account X --pause` pausa todas las cuentas**: `__main__._pause()` no envía la cuenta.
 
 ---
 

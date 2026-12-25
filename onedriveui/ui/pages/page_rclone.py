@@ -262,31 +262,35 @@ class RclonePage(SettingsPage):
                               content=holder)
 
     def _write_backend(self) -> None:
-        """Store the chunk size and push it into `rclone.conf`.
+        """Push the chunk size into `rclone.conf`, then store it.
 
-        Both halves, in that order: the config file is this client's record of
-        intent, and `rclone.conf` is what rclone reads. A refusal from either —
-        a chunk size that is not a positive multiple of 320 KiB, a remote that
-        is not configured — is reported on the control rather than swallowed.
+        `rclone.conf` goes first because it is what rclone reads and what
+        refuses a bad value — a chunk size that is not a positive multiple of
+        320 KiB, a remote that is not configured. The refusal is shown on the
+        control, and nothing is stored. A restart is needed only when the value
+        in `rclone.conf` really changed.
         """
         from onedriveui.errors import ConfigError, SafetyRefusal
         from onedriveui.rc import conf
 
         value = self._chunk_field.text().strip()
-        self._write("backend.chunk_size", value)
         remote = getattr(self.account, "remote", "")
         if not remote:
+            self._write("backend.chunk_size", value)
             return
         try:
+            before = conf.read().get(remote.rstrip(":"), {}).get("chunk_size")
             conf.set_backend_options(remote, {"chunk_size": value})
         except (ConfigError, SafetyRefusal, OSError) as exc:
             self._backend_note.setText(str(exc))
             self._backend_note.show()
             return
+        self._write("backend.chunk_size", value)
         self._backend_note.setText(SETTINGS.RC_BACKEND_OK)
         self._backend_note.show()
-        self._show_pending()
-        self._dirty.add("backend.chunk_size")
+        if before != value:
+            self._show_pending()
+            self._dirty.add("backend.chunk_size")
 
     def _extra_args(self) -> QWidget:
         """Free text, checked against invariant I1 before it is stored."""

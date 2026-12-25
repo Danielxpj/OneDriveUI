@@ -349,9 +349,11 @@ class IpcServer(QObject):
             self._server.close()
             self._server.deleteLater()
             self._server = None
-        QLocalServer.removeServer(self._socket_path)
+            # Only a server that was listening owns the file. Otherwise it
+            # belongs to another process.
+            QLocalServer.removeServer(self._socket_path)
+            log.info("IPC stopped; %s removed", self._socket_path)
         _drain_deferred_deletes()
-        log.info("IPC stopped; %s removed", self._socket_path)
 
     # ── connections ──────────────────────────────────────────────────────────
 

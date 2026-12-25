@@ -6,7 +6,7 @@ The order is stated by :data:`onedriveui.app.STARTUP_ORDER`.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Final
 
 from onedriveui import config
 from onedriveui.compose.engine import Engine
@@ -26,8 +26,18 @@ from onedriveui.models import AccountInfo, RcEndpoint
 log = logging.getLogger(__name__)
 
 
-def _remount_for_selection(mountd: Any, account: AccountInfo) -> bool | None:
-    """Restart a running mount so it reads the new "Choose folders" rules.
+#: How long "Stop syncing this item" waits for more items before the restart.
+_EXCLUDE_SETTLE_S: Final[int] = 60
+
+
+def _remount_for_selection(mountd: Any, account: AccountInfo, *,
+                           settle_s: int = 0) -> bool | None:
+    """Restart a running mount so it reads the new exclusion rules.
+
+    Args:
+        mountd: The mount controller.
+        account: Whose mount.
+        settle_s: How long to wait for more changes to share the restart.
 
     Returns:
         True when the restart is scheduled or waiting for uploads, False when it
@@ -47,7 +57,7 @@ def _remount_for_selection(mountd: Any, account: AccountInfo) -> bool | None:
     if mountd.health(account) is MountHealth.DOWN:
         return None
     return bool(mountd.restart(account, "the folder selection changed",
-                               wait_for_uploads=True))
+                               wait_for_uploads=True, settle_s=settle_s))
 
 
 def build_engine(account: AccountInfo, *, cfg: Any = None,
@@ -188,7 +198,9 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     # "Unlink this PC" showed its confirmation and unlinked nothing.
     selective = SelectiveSync(account, writer=writer,
                               evict=lambda rel: pinner.free_up_space(rel),
-                              remount=lambda: _remount_for_selection(mountd, account))
+                              remount=lambda: _remount_for_selection(mountd, account),
+                              remount_soon=lambda: _remount_for_selection(
+                                  mountd, account, settle_s=_EXCLUDE_SETTLE_S))
     # Both halves of "Choose folders", which reached rclone through neither
     # until now. `as_mount_excludes()` had no caller in the product at all, and
     # `build_argv()` took no rules, so unticking a folder evicted its cache and

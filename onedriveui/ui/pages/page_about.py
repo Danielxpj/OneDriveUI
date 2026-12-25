@@ -32,7 +32,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLabel, QWidget
 
 from onedriveui import APP_NAME, __version__
-from onedriveui.strings import DIALOG, SETTINGS
+from onedriveui.strings import DIALOG, SETTINGS, t
 from onedriveui.ui.pages.base import SettingsPage
 from onedriveui.ui.widgets.controls import ButtonVariant, FluentButton
 from onedriveui.units import human_bytes
@@ -78,22 +78,44 @@ class AboutPage(SettingsPage):
     # ═════════════════════════════════════════════════════════════════════════
 
     def _versions(self) -> QWidget:
-        return self._add_card("versions", f"{APP_NAME} {__version__}",
-                              description=self._rclone_version())
+        card = self._add_card("versions", f"{APP_NAME} {__version__}")
+        self._ask_rclone_version()
+        return card
 
-    def _rclone_version(self) -> str:
-        """rclone's version, or a note that it is missing.
+    def _ask_rclone_version(self) -> None:
+        """Fill in rclone's version, asking the daemon **off** the GUI thread.
 
         Worth showing because almost every behaviour this client depends on was
         verified against one specific build, and a user on a much older rclone
-        will see things this codebase says are impossible.
+        will see things this codebase says are impossible. The line stays empty
+        when the daemon is not running or does not answer.
         """
-        from onedriveui.rc import ops
+        rcd = self._services.get("rcd")
+        card = self._cards["versions"]
+        if rcd is None:
+            return
 
-        try:
-            return str(ops.core_version())
-        except Exception:  # noqa: BLE001 - an About page never fails to open
-            return ""
+        def ask() -> str:
+            from onedriveui.rc import ops
+
+            endpoint = rcd.endpoint()
+            return "" if endpoint is None else ops.core_version(ep=endpoint).version
+
+        def show(version: Any) -> None:
+            if not version:
+                return
+            try:
+                card.set_description(t(SETTINGS.RCLONE_VERSION, version=version))
+            except RuntimeError:        # Settings was closed while we asked
+                log.debug("the rclone version outlived its card")
+
+        def failed(exc: BaseException) -> None:
+            log.debug("could not read the rclone version: %s", exc)
+
+        from onedriveui.platform.iopool import instance as io_pool
+
+        token = io_pool().submit(ask, kind="rc", on_done=show, on_error=failed)
+        self.destroyed.connect(lambda *_, t=token: t.cancel())
 
     def _orphaned_cache(self) -> QWidget:
         """The reclaim button, with the size it would free.
@@ -177,10 +199,12 @@ class AboutPage(SettingsPage):
                               content=note)
 
     def _diagnostics(self) -> QWidget:
-        button = FluentButton(DIALOG.SAVE, self, variant=ButtonVariant.STANDARD)
+        button = FluentButton(SETTINGS.DIAGNOSTICS_SAVE, self,
+                              variant=ButtonVariant.STANDARD)
         button.clicked.connect(self._on_diagnostics)
-        return self._add_card("diagnostics", DIALOG.WHERE_ARE_MY_FILES,
-                              description=SETTINGS.ADVANCED, content=button)
+        return self._add_card("diagnostics", SETTINGS.DIAGNOSTICS,
+                              description=SETTINGS.DIAGNOSTICS_DESC,
+                              content=button)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Actions

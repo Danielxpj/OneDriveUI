@@ -29,7 +29,7 @@ import logging
 from pathlib import Path
 from typing import Any, Final
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from onedriveui import paths
 from onedriveui.constants import MANDATORY_EXCLUDES
@@ -94,6 +94,7 @@ class SelectiveSync(QObject):
         resync: Any = None,
         evict: Any = None,
         remount: Any = None,
+        remount_soon: Any = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -112,6 +113,14 @@ class SelectiveSync(QObject):
         #: The last restart was refused, so the mount still has older rules and
         #: saving the same selection again has to ask for it again.
         self._unapplied = False
+        #: Like `remount`, for `exclude()`: the same answers, but the restart
+        #: waits a while so that a series of clicks shares it.
+        self._remount_soon = remount_soon
+        #: Zero delay: one request per selection, not one per selected file.
+        self._exclude_timer = QTimer(self)
+        self._exclude_timer.setSingleShot(True)
+        self._exclude_timer.setInterval(0)
+        self._exclude_timer.timeout.connect(self._apply_exclusions)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Reads
@@ -187,12 +196,17 @@ class SelectiveSync(QObject):
         """
         # Compared as rules, not only as file bytes: the first save ever creates
         # the file, and an update can reword it, without any folder changing.
-        applied = (set(filters.read_rules(paths.filters_file(self.account.id)))
-                   - set(MANDATORY_EXCLUDES))
+        # Every item has a directory rule, and files written before there were
+        # file rules have nothing else, so those alone identify the selection.
+        applied = {rule for rule
+                   in filters.read_rules(paths.filters_file(self.account.id))
+                   if rule.endswith("/")} - set(MANDATORY_EXCLUDES)
         wanted = {filters.exclude_rule(p) for p in excluded if p.strip("/")}
         # The mount's rules come from the database, which can disagree with the
         # file: a write that timed out may still have landed, and `exclude()`
-        # writes only there. So "unchanged" needs both to agree.
+        # never touches the file, because its restart can still be lost if the
+        # app quits first. So "unchanged" needs both to agree; the cost is one
+        # restart that may not be needed.
         stored = {filters.exclude_rule(p) for p in self.excluded() if p.strip("/")}
 
         with filters.rewrite(self.account.id, excluded) as txn:
@@ -243,12 +257,16 @@ class SelectiveSync(QObject):
         logs and reports rather than raising into a dialog the user has already
         confirmed.
         """
-        if self._remount is None:
+        return self._request_remount(self._remount)
+
+    def _request_remount(self, remount: Any) -> bool | None:
+        """Call an injected remount, and remember whether it was refused."""
+        if remount is None:
             log.warning("no remount wired; the folder selection will not reach "
                         "the mount until it is next restarted")
             return False
         try:
-            outcome = self._remount()
+            outcome = remount()
         except Exception:  # noqa: BLE001 - the selection is saved regardless
             log.error("could not restart the mount for the new selection",
                       exc_info=True)
@@ -363,16 +381,16 @@ class SelectiveSync(QObject):
     def as_mount_excludes(self, excluded: list[str] | None = None) -> list[str]:
         """The same selection, as ``--filter`` arguments for the mount.
 
-        Each rule carries the leading ``- `` that :func:`filters.exclude_rule`
+        Each rule carries the leading ``- `` that :func:`filters.exclude_rules`
         renders, and rclone reads that prefix only under ``--filter``. Handing
         these to ``--exclude`` would match a file literally named ``- /Photos/``
         and so exclude nothing at all.
 
         Args:
-            excluded: The folders, or ``None`` to read them from the database.
+            excluded: The items, or ``None`` to read them from the database.
 
         Returns:
-            One rclone filter rule per excluded folder.
+            The rclone filter rules of every excluded file and folder.
 
         The mount needs the exclusions too, and it needs them on the command
         line rather than in the filters file: a folder that is filtered out of
@@ -381,18 +399,25 @@ class SelectiveSync(QObject):
         kind of disagreement this codebase is arranged to prevent.
         """
         paths = self.excluded() if excluded is None else excluded
-        return [filters.exclude_rule(rel_path) for rel_path in paths]
+        return [rule for rel_path in paths
+                for rule in filters.exclude_rules(rel_path)]
 
     def exclude(self, rel_path: str) -> None:
         """Stop syncing one item, from a context menu or an issue.
 
-        Records the exclusion and nothing else — no filters rewrite, no resync,
-        no deletion. The batch is committed by :meth:`apply` when the user
-        confirms, because a single right-click must not trigger a full resync of
-        the account.
+        GUI thread only. Records the exclusion and asks for a restart of the
+        mount, which is the only way rclone learns of it. Nothing is deleted.
+        The restart is shared by every item excluded within the next minute and
+        waits for uploads: see ``settle_s`` in ``MountController.restart()``.
         """
-        if not rel_path:
+        if (rel_path or "").strip("/") in ("", "."):   # "." is the sync root
             return
         repo_files.set_selection(self.account.id, rel_path, False,
                                  writer=self._writer)
-        log.info("marked %s excluded; apply() commits it", rel_path)
+        log.info("marked %s excluded", rel_path)
+        if self._remount_soon is not None:
+            self._exclude_timer.start()
+
+    def _apply_exclusions(self) -> None:
+        """Hand what :meth:`exclude` recorded to the mount."""
+        self._request_remount(self._remount_soon)

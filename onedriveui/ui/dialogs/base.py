@@ -85,23 +85,42 @@ def disable_with_reason(widget: QWidget, reason: str) -> QWidget:
     return widget
 
 
-def remember_choice(key: DialogKey) -> None:
-    """Record that the user ticked "don't show this again"."""
+def _seen_key(key: DialogKey, approval: bool) -> str:
+    """The `dialog_seen` row for a key.
+
+    Approvals have a row of their own. The plain row used to be written on
+    Cancel too, so on a dialog that asks for consent it proves nothing.
+    """
+    return f"{key.value}.approved" if approval else key.value
+
+
+def remember_choice(key: DialogKey, *, approval: bool = False) -> None:
+    """Record that the user ticked "don't show this again".
+
+    Args:
+        key: The dialog.
+        approval: The tick came with a yes, so later openings may assume it.
+    """
     from onedriveui.data import repo_files
 
     try:
-        repo_files.mark_dialog_seen(key)
+        repo_files.mark_dialog_seen(_seen_key(key, approval))
     except Exception:  # noqa: BLE001 - a forgotten preference is not fatal
         log.debug("could not record the %s dialog choice", key.value,
                   exc_info=True)
 
 
-def was_dismissed(key: DialogKey) -> bool:
-    """Has the user asked not to see this dialog again?"""
+def was_dismissed(key: DialogKey, *, approval: bool = False) -> bool:
+    """Has the user asked not to see this dialog again?
+
+    Args:
+        key: The dialog.
+        approval: Count only a tick that came with a yes.
+    """
     from onedriveui.data import repo_files
 
     try:
-        return bool(repo_files.dialog_seen(key))
+        return bool(repo_files.dialog_seen(_seen_key(key, approval)))
     except Exception:  # noqa: BLE001
         return False
 
@@ -187,9 +206,15 @@ class BaseDialog(ContentDialog):
 
     def _choose(self, result: DialogResult) -> None:
         self.result_choice = result
-        if self._remember_box is not None and self._remember_box.isChecked() \
-                and self.spec.remember is not None:
+        if self._remember_box is None or not self._remember_box.isChecked() \
+                or self.spec.remember is None:
+            return
+        # Where consent is asked for, only a yes is remembered: "Cancel, and
+        # don't ask again" must not become a yes the next time.
+        if self.APPROVES_ON is None:
             remember_choice(self.spec.remember)
+        elif self.approved():
+            remember_choice(self.spec.remember, approval=True)
 
     def keyPressEvent(self, event: Any) -> None:
         """Escape closes a dialog only when it is allowed to.
@@ -211,6 +236,19 @@ class BaseDialog(ContentDialog):
         """True only when the user explicitly gave the :attr:`APPROVES_ON` answer."""
         return (self.APPROVES_ON is not None
                 and self.result_choice is self.APPROVES_ON)
+
+    def confirm(self) -> bool:
+        """Ask, and say whether the user approved.
+
+        Skips the question only when it offers "don't show this again" and the
+        user ticked that while approving. A dialog without the checkbox — every
+        destructive one — is always shown.
+        """
+        if (self.spec.remember is not None and self.APPROVES_ON is not None
+                and was_dismissed(self.spec.remember, approval=True)):
+            return True
+        self.exec()
+        return self.approved()
 
     def remember_box(self) -> QCheckBox | None:
         return self._remember_box

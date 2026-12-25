@@ -26,6 +26,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import shlex
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -57,7 +58,7 @@ from onedriveui.rc import endpoints as _endpoints
 from onedriveui.rc import guards
 from onedriveui.rc.client import call_blocking, is_alive
 from onedriveui.rc.daemon import (SystemdLike, rc_pass_env_line,
-                                  rc_pass_from_unit, unit_escape)
+                                  rc_pass_from_unit, unit_escape, unit_quote)
 
 __all__ = [
     "DEFAULT_MOUNT_OPTIONS",
@@ -303,6 +304,8 @@ class _PendingRestart:
     #: time it is due, someone took it down and it stays down.
     was_mounted: bool
     deferrals: int = 0
+    #: Still inside its ``settle_s`` delay, so a more urgent request replaces it.
+    settling: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,7 +451,8 @@ class MountController(QObject):
             SafetyRefusal: invariant ``"I1"`` — a backend option or a connection
                 string reached the command line; or ``"I12"`` — ``--inplace``.
             ConfigError: ``poll_interval_s`` is not strictly below
-                ``dir_cache_time_s``, which would make polling useless.
+                ``dir_cache_time_s``, which would make polling useless, or an
+                extra argument has an unbalanced quote.
         """
         opt = self.options_for(account)
         user, password = creds
@@ -518,7 +522,13 @@ class MountController(QObject):
             "--user-agent", self._user_agent,
             "--use-json-log", "--color", "NEVER", "--log-level", "INFO",
         ]
-        argv += [str(extra) for extra in (opt.get("extra_args") or ())]
+        # One entry can hold a flag and its value ("--bwlimit 1M"). They have to be
+        # separate arguments here, because the unit quotes each one whole.
+        for extra in opt.get("extra_args") or ():
+            try:
+                argv += shlex.split(str(extra))
+            except ValueError as exc:
+                raise ConfigError(f"extra argument {extra!r}: {exc}") from exc
 
         guards.assert_no_backend_flags(argv)
         guards.assert_no_inplace(argv)
@@ -547,8 +557,8 @@ class MountController(QObject):
         """
         argv = self.build_argv(account, port, creds)
         mountpoint = str(self.mountpoint(account))
-        exec_start = " ".join(unit_escape(token) for token in argv)
-        stop = f"{unit_escape(FUSERMOUNT3)} -uz {unit_escape(mountpoint)}"
+        exec_start = " ".join(unit_quote(token) for token in argv)
+        stop = f"{unit_quote(FUSERMOUNT3)} -uz {unit_quote(mountpoint)}"
         return (
             "[Unit]\n"
             f"Description=OneDriveUI mount for {unit_escape(account.id)}\n"
@@ -607,8 +617,10 @@ class MountController(QObject):
         transfer view dark, with a "no mount rc endpoint" warning every start.
 
         The unit text is ours (`unit_text`), so its ``ExecStart`` is the
-        ``build_argv()`` tokens joined by single spaces with ``%`` doubled —
-        the rc flags are single tokens and parse back exactly. The password
+        ``build_argv()`` tokens joined by single spaces, each one through
+        `unit_quote`. That leaves the rc flags and their values unquoted, so
+        splitting on spaces finds them even though it breaks up a quoted path
+        or filter rule. The password
         lives on an ``Environment=`` line (`rc_pass_from_unit`), with the old
         ``--rc-pass`` token still honoured for a unit written before that.
 
@@ -850,7 +862,7 @@ class MountController(QObject):
             return -1
 
     def restart(self, account: AccountInfo, reason: str, *,
-                wait_for_uploads: bool = False) -> bool:
+                wait_for_uploads: bool = False, settle_s: int = 0) -> bool:
         """Restart the mount unit, on the ladder, never under an upload.
 
         **Invariant I3.** A file being uploaded exists in the VFS cache and
@@ -872,6 +884,10 @@ class MountController(QObject):
             reason: Why, for the log. Recorded verbatim.
             wait_for_uploads: Wait for uploads to finish instead of refusing.
                 The count is then only read off the GUI thread.
+            settle_s: Wait at least this long, so that a series of requests
+                shares one restart. Such a restart also leaves the last one of
+                the hour for recovering a broken mount, and waits instead. A
+                request without it does not join the wait: it takes over.
 
         Returns:
             True when a restart is scheduled or waiting for uploads, False when
@@ -890,7 +906,7 @@ class MountController(QObject):
 
         mounted = self.health(account) is not MountHealth.DOWN
         waiting = self._pending.get(account.id)
-        if waiting is not None:
+        if waiting is not None and (settle_s or not waiting.settling):
             log.info("a restart of the mount for %s is already pending; joining "
                      "it (%s)", account.id, reason)
             waiting.account = account
@@ -911,7 +927,7 @@ class MountController(QObject):
             return False
 
         history = self._prune_restarts(account.id)
-        if len(history) >= MOUNT_RESTART_MAX_PER_HOUR:
+        if len(history) >= MOUNT_RESTART_MAX_PER_HOUR and not settle_s:
             log.error("refusing to restart the mount for %s (%s): already %d "
                       "restarts this hour", account.id, reason, len(history))
             self.restart_refused.emit(account.id, "",
@@ -920,9 +936,17 @@ class MountController(QObject):
 
         delay_s = MOUNT_RESTART_LADDER_S[
             min(len(history), len(MOUNT_RESTART_LADDER_S) - 1)]
+        if settle_s:
+            delay_s = max(delay_s, settle_s)
+            spare = MOUNT_RESTART_MAX_PER_HOUR - 1
+            if len(history) >= spare:
+                frees_in = (history[-spare] + _SECONDS_PER_HOUR
+                            - time.monotonic())
+                delay_s = max(delay_s, int(frees_in) + 1)
         log.warning("restarting %s in %ds (%s); attempt %d this hour",
                     self.unit_name(account), delay_s, reason, len(history) + 1)
-        pending = _PendingRestart(account, reason, mounted)
+        pending = _PendingRestart(account, reason, mounted,
+                                  settling=settle_s > 0)
         self._pending[account.id] = pending
         self._schedule(int(delay_s * 1000), lambda: self._recheck(pending))
         return True
@@ -984,6 +1008,7 @@ class MountController(QObject):
         """The deferred half of :meth:`restart`: probe again, then decide."""
         if not self._is_current(pending):
             return
+        pending.settling = False
         account = pending.account
         if self._inline_checks:
             self._settle(pending, self._probe(account))

@@ -2560,7 +2560,7 @@ class MountController(QObject):
     def endpoint(self, account: AccountInfo) -> RcEndpoint | None: ...
     def unmount(self, account: AccountInfo, *, lazy: bool = True) -> None: ...
     def restart(self, account: AccountInfo, reason: str, *,
-                wait_for_uploads: bool = False) -> bool:
+                wait_for_uploads: bool = False, settle_s: int = 0) -> bool:
         """Refuses (returns without acting, logging why) while
         uploads_in_progress > 0 UNLESS health() is already STALE — invariant I3."""
     def build_argv(self, account: AccountInfo, port: int,

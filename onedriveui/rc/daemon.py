@@ -55,7 +55,8 @@ from onedriveui.rc import RCLONE_DEFAULT, read_proc_cmdline, read_proc_starttime
 from onedriveui.rc import endpoints as _endpoints
 from onedriveui.rc.client import call_blocking, is_alive
 
-__all__ = ["RcdSupervisor", "SystemdLike", "execute_id_of", "unit_escape"]
+__all__ = ["RcdSupervisor", "SystemdLike", "execute_id_of", "unit_escape",
+           "unit_quote"]
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +108,36 @@ def unit_escape(text: str) -> str:
         The escaped literal.
     """
     return str(text).replace("%", "%%")
+
+
+def unit_quote(token: str) -> str:
+    """Escape one command-line argument for ``ExecStart=`` and its siblings.
+
+    systemd splits those lines on whitespace, removes quotes and backslash
+    escapes, and expands ``%`` and ``$``. An argument that contains any of them
+    has to be quoted, or rclone receives something else. ``$`` is expanded inside
+    quotes too, so it is doubled like ``%``.
+
+    Args:
+        token: One argument.
+
+    Returns:
+        The argument unquoted when it is plain, else in double quotes.
+    """
+    text = unit_escape(token).replace("$", "$$")
+    if text and text.isprintable() and not re.search(r"[ \"'\\]", text):
+        return text
+    out: list[str] = []
+    for char in text:
+        if char in '"\\':
+            out.append("\\" + char)
+        elif char == " " or char.isprintable():
+            out.append(char)
+        elif ord(char) < 0x80:
+            out.append(f"\\x{ord(char):02x}")
+        else:
+            out.append(f"\\U{ord(char):08x}")
+    return f'"{"".join(out)}"'
 
 
 #: The environment variable rclone reads in place of ``--rc-pass``. Every

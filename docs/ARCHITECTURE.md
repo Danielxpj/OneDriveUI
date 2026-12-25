@@ -766,6 +766,7 @@ replaying the log (which would duplicate conflicts and activity rows).
 
 ```
 App.shutdown(user_quit: bool):
+  0. IpcServer.stop(), if this process made one                 # headless commands never do
   1. SIGINT any running bisync via `systemctl --user stop` (KillSignal=SIGINT, TimeoutStopSec=150)
      and wait for "Graceful shutdown completed successfully."   # never SIGKILL — I13
   2. cancel every IOPool token; QThreadPool.waitForDone(3000)
@@ -962,10 +963,11 @@ DB open + migrate + integrity check → `DbWriter` → GLib pump → `ThemeWatch
 | Coercing rc reply fields | `rc/coerce.py` |
 | rc transport, the auth header, the "rc call failed" tuple `RC_FAILURES` | `rc/client.py` |
 | Reading the VFS cache / evicting files from it | `rc/vfs_cache.py` / `rc/vfs.py` only |
+| Quoting a unit's command-line arguments (`unit_quote()`) | `rc/daemon.py` |
 | Repository plumbing | `data/_repo.py` |
 | Widget primitives | `ui/widgets/` |
 | Settings-page behaviour | `ui/pages/base.py` |
-| Dialog outcomes (`approved()`, `APPROVES_ON`) | `ui/dialogs/base.py` |
+| Dialog outcomes (`approved()`, `APPROVES_ON`) and "don't show this again" (`confirm()`) | `ui/dialogs/base.py` |
 | Wiring one account's engine | `compose/` |
 
 **When to share.**
@@ -1431,7 +1433,7 @@ widget or service in order to be notified; everything goes through the bus. Full
 | `transfers_updated` | `list[TransferInfo]` | `rc/stats.py` | `ui/activity_model.py`, `ui/activity_center.py` |
 | `activity_appended` | `ActivityEvent` | `sync/activity.py` | `ui/activity_model.py` |
 | `activity_updated` | `ActivityEvent` | `sync/activity.py` | `ui/activity_model.py` |
-| `quota_updated` | `QuotaInfo` | `sync/quota.py` | `ui/activity_center.py`, `ui/pages/page_account.py` |
+| `quota_updated` | `QuotaInfo` | `sync/quota.py` | `ui/activity_center.py`, as a prompt to read its own account's quota |
 | `issue_raised` | `SyncIssue` | `sync/issues.py` | `ui/notices.py`, `ui/dialogs/file_dialogs.py` |
 | `issue_resolved` | `int` (issue id) | `sync/issues.py` | same |
 | `file_state_changed` | `str` (account id), `str` (rel_path), `FileStatus` | `sync/filestate.py` | `platform/ipc.py`, `ui/filebrowser.py` |

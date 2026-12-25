@@ -731,8 +731,11 @@ class ActivityCenter(QWidget):
             self._render_storage(facts.quota)
 
     @Slot(object)
-    def _on_quota(self, quota: QuotaInfo) -> None:
-        self._render_storage(quota)
+    def _on_quota(self, _quota: QuotaInfo) -> None:
+        """Some account's quota moved. The signal does not say whose, so read
+        our own; without a service the numbers come from this account's facts."""
+        if self._quota is not None:
+            self._render_storage(self._quota.current())
 
     @Slot(object)
     def _on_account_updated(self, account: AccountInfo) -> None:

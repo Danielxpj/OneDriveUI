@@ -172,7 +172,8 @@ class AccountPage(SettingsPage):
             log.info("folder selection: %s", text)
 
     def _fill_folder_tree(self, dialog: Any, selective: Any) -> None:
-        """Populate the picker with the drive's top-level folders.
+        """Populate the picker with the drive's top-level folders, and with
+        any other top-level item that is excluded.
 
         The listing is a blocking rc call, so it goes to the IOPool
         (ARCHITECTURE §7.6) and lands back on the GUI thread — which the modal
@@ -210,6 +211,15 @@ class AccountPage(SettingsPage):
                         tree.add_folder(
                             node.name, rel_path=node.rel_path,
                             checked=tree.stored_state(node.rel_path, stored))
+                # An excluded file is hidden from the OneDrive folder, and the
+                # listing has folders only, so without a row of its own there
+                # would be nowhere to bring it back.
+                shown = {node.rel_path for node in nodes
+                         if getattr(node, "is_dir", False)}
+                for path in sorted({raw.strip("/") for raw in stored} - shown):
+                    if path and "/" not in path:
+                        tree.add_folder(path, rel_path=path,
+                                        checked=tree.stored_state(path, stored))
                 dialog.mark_loaded()
             except RuntimeError:
                 return                  # the dialog was closed while we listed

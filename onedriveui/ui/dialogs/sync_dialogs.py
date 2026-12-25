@@ -196,7 +196,7 @@ class StopBackupDialog(BaseDialog):
                  *, offer_this_computer_only: bool = False) -> None:
         super().__init__(DialogSpec(
             title=DIALOG.STOP_BACKUP_TITLE,
-            body=DIALOG.CHOOSE_FOLDERS_WARN,
+            body=DIALOG.STOP_BACKUP_BODY,
             primary=DIALOG.CANCEL,
             secondary=(DIALOG.STOP_BACKUP_DESKTOP if offer_this_computer_only
                        else DIALOG.CONTINUE),

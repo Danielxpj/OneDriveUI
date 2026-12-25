@@ -104,7 +104,7 @@ class ChooseFoldersDialog(BaseDialog):
             # The number, not the warning: "some folders will be removed" and
             # "12 431 files (48 GB) go to the trash" are different decisions.
             cost = QLabel(
-                t(DIALOG.FREE_UP_BODY,
+                t(DIALOG.CHOOSE_FOLDERS_COST,
                   size=human_bytes(getattr(preview, "bytes_freed", 0))), holder)
             cost.setWordWrap(True)
             column.addWidget(cost)

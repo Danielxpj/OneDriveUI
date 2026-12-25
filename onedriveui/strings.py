@@ -107,6 +107,8 @@ class SETTINGS:
 
     MANAGE_BACKUP     = "Manage folder backup"                 # [verbatim]
     BACKUP_DESC       = "Back up your important PC folders to OneDrive"          # [approx]
+    BACKUP_UNAVAILABLE = ("Folder backup isn't available in OneDriveUI. To keep files in "
+                          "OneDrive, put them in your OneDrive folder.")         # [ours]
     START_AT_SIGNIN   = "Start OneDrive when I sign in to this device"           # [verbatim]
     #: The shipped Windows string contains a grammatical error ("is in on").
     #: Microsoft's own policy documentation uses the corrected form. We ship the
@@ -201,6 +203,13 @@ class SETTINGS:
     GET_MORE_STORAGE  = "Get more storage"                     # [verbatim]
     VAULT_TIMEOUT     = "Lock Personal Vault after"            # [approx]
 
+    # About tab
+    RCLONE_VERSION    = "rclone {version}"                     # [ours]
+    DIAGNOSTICS       = "Diagnostics"                          # [ours]
+    DIAGNOSTICS_DESC  = ("Save logs, settings and version details to a file you can attach "
+                         "to a bug report. Passwords and sign-in tokens are removed.")  # [ours]
+    DIAGNOSTICS_SAVE  = "Save report"                          # [ours]
+
     # Notifications tab — all five default ON. [verbatim]
     N_PAUSED          = "Notify me when syncing is paused"
     N_SHARED          = "Notify me when others share with me or edit my shared items"
@@ -252,6 +261,9 @@ class DIALOG:
     CHOOSE_FOLDERS_PARTIAL = ("A dash means some items inside that folder aren't "
                               "synced. Checking the folder brings all of them "
                               "back.")                                           # [ours]
+    CHOOSE_FOLDERS_COST    = ("Folders that are already unchecked still hold {size} on "
+                              "this computer. Saving a change moves the ones left "
+                              "unchecked to the trash.")                         # [ours]
     CHOOSE_FOLDERS_SAVING  = "Saving your folder choices…"                       # [ours]
     CHOOSE_FOLDERS_RESTART = ("Saved. Your OneDrive folder will restart to apply this, "
                               "once any uploads have finished.")                 # [ours]
@@ -262,6 +274,8 @@ class DIALOG:
     CHOOSE_FOLDERS_ERROR   = "Your folder choices couldn't be saved."            # [ours]
 
     STOP_BACKUP_TITLE   = "Stop backing up this folder?"                         # [approx]
+    STOP_BACKUP_BODY    = ("New changes in this folder will no longer be backed up. Files "
+                           "already in OneDrive will stay there.")               # [ours]
     STOP_BACKUP_DESKTOP = "This computer only"                                   # [verbatim]
     WHERE_ARE_MY_FILES  = "Where are my files"                                   # [verbatim]
 

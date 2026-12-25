@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from onedriveui.constants import WIZARD_H, WIZARD_W
-from onedriveui.strings import DIALOG, OOBE
+from onedriveui.strings import DIALOG, OOBE, SETTINGS
 from onedriveui.ui.theme import SPACING
 from onedriveui.ui.widgets.controls import ButtonVariant, FluentButton
 
@@ -213,12 +213,9 @@ class SetupWizard(QWidget):
         self._folder_note.setText(OOBE.FOLDER_EXISTS if exists else "")
 
     def _page_backup(self) -> WizardPage:
-        page = WizardPage("backup", OOBE.BACKUP_TITLE, OOBE.BACKUP_BODY, self)
-        later = FluentButton(OOBE.BACKUP_LATER, page,
-                             variant=ButtonVariant.SUBTLE)
-        later.clicked.connect(self.next_page)
-        page.column.insertWidget(2, later)
-        return page
+        """Says that folder backup is not available, as the Settings card does."""
+        return WizardPage("backup", OOBE.BACKUP_TITLE,
+                          SETTINGS.BACKUP_UNAVAILABLE, self)
 
     def _page_delete(self) -> WizardPage:
         """The page that stops somebody deleting their photo library.

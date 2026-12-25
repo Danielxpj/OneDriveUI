@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QLabel,
     QSpinBox,
@@ -38,10 +39,7 @@ from onedriveui.constants import BANDWIDTH_CEIL_KB, BANDWIDTH_FLOOR_KB
 from onedriveui.strings import DIALOG, SETTINGS
 from onedriveui.ui.pages.base import SettingsPage
 from onedriveui.ui.theme import SPACING
-from onedriveui.ui.widgets.containers import (
-    SettingsCard,
-    SettingsExpander,
-)
+from onedriveui.ui.widgets.containers import SettingsExpander
 from onedriveui.ui.widgets.controls import (
     ButtonVariant,
     FluentButton,
@@ -49,6 +47,9 @@ from onedriveui.ui.widgets.controls import (
 )
 
 __all__ = ["SyncPage"]
+
+#: How long a bandwidth spinner must rest before its value is saved.
+RATE_SETTLE_MS: int = 500
 
 
 class SyncPage(SettingsPage):
@@ -72,6 +73,8 @@ class SyncPage(SettingsPage):
                  parent: QWidget | None = None) -> None:
         super().__init__(account, config=config, supervisor=supervisor,
                          services=services, parent=parent)
+        #: Dotted key -> its spinner and the timer that saves it.
+        self._rates: dict[str, tuple[QSpinBox, QTimer]] = {}
 
         column = self._column
         column.addWidget(self._backup_card())
@@ -89,11 +92,10 @@ class SyncPage(SettingsPage):
     # ═════════════════════════════════════════════════════════════════════════
 
     def _backup_card(self) -> QWidget:
-        card = SettingsCard(SETTINGS.MANAGE_BACKUP, self,
-                            description=SETTINGS.BACKUP_DESC,
-                            clickable=True)
-        self._cards["backup"] = card
-        return card
+        """Says that folder backup is not available. There is nothing to click:
+        the feature was removed because moving those folders put files at risk."""
+        return self._add_card("backup", SETTINGS.MANAGE_BACKUP,
+                              description=SETTINGS.BACKUP_UNAVAILABLE)
 
     def _toggle_card(self, title: str, key: str,
                      description: str = "") -> QWidget:
@@ -173,8 +175,28 @@ class SyncPage(SettingsPage):
         spinner.setRange(BANDWIDTH_FLOOR_KB, BANDWIDTH_CEIL_KB)
         spinner.setSuffix(f" {SETTINGS.KB_PER_SEC}")
         spinner.setValue(int(self._read(key, None) or BANDWIDTH_FLOOR_KB))
-        spinner.valueChanged.connect(lambda value, k=key: self._write(k, value))
+        # Every save rewrites and fsyncs config.json, so a run of steps is saved
+        # once, when it stops. `valueChanged` rather than `editingFinished`,
+        # which stays silent for the arrows and the wheel until focus is lost;
+        # without keyboard tracking a typed number arrives whole.
+        spinner.setKeyboardTracking(False)
+        settle = QTimer(spinner)
+        settle.setSingleShot(True)
+        settle.setInterval(RATE_SETTLE_MS)
+        settle.timeout.connect(lambda k=key, w=spinner: self._write(k, w.value()))
+        spinner.valueChanged.connect(lambda _value: settle.start())
+        self._rates[key] = (spinner, settle)
         return spinner
+
+    def hideEvent(self, event: Any) -> None:
+        """Save a rate that has not settled yet: closing the window, or
+        quitting, must not lose it."""
+        for key, (spinner, settle) in self._rates.items():
+            spinner.interpretText()     # takes in a number still being typed
+            if settle.isActive():
+                settle.stop()
+                self._write(key, spinner.value())
+        super().hideEvent(event)
 
     def _files_on_demand(self) -> QWidget:
         """Two buttons, each behind a confirmation with the size in it."""
@@ -214,13 +236,17 @@ class SyncPage(SettingsPage):
     # ═════════════════════════════════════════════════════════════════════════
 
     def _on_free_up(self) -> None:
-        """Confirm with the size, then go through ``do()``."""
+        """Confirm with the size, then go through ``do()``.
+
+        ``confirm()`` answers for a user who approved and asked not to be asked
+        again. That is safe here: the files stay in OneDrive, and anything not
+        uploaded yet is never evicted.
+        """
         from onedriveui.models import RecoveryAction
         from onedriveui.ui.dialogs.file_dialogs import FreeUpSpaceDialog
 
         dialog = FreeUpSpaceDialog(self._cached_bytes(), self)
-        dialog.exec()
-        if dialog.approved() and self._supervisor is not None:
+        if dialog.confirm() and self._supervisor is not None:
             self._supervisor.do(RecoveryAction.FREE_UP_SPACE)
 
     def _on_download_all(self) -> None:
@@ -229,8 +255,7 @@ class SyncPage(SettingsPage):
         from onedriveui.ui.dialogs.file_dialogs import DownloadAllDialog
 
         dialog = DownloadAllDialog(self._remote_bytes(), self)
-        dialog.exec()
-        if not dialog.approved():
+        if not dialog.confirm():
             return
         pinner = self._services.get("pinner")
         if pinner is not None:

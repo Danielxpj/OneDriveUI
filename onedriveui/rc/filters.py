@@ -66,6 +66,7 @@ __all__ = [
     "FiltersTransaction",
     "escape_pattern",
     "exclude_rule",
+    "exclude_rules",
     "filters_config",
     "md5_of_text",
     "needs_resync",
@@ -157,6 +158,32 @@ def exclude_rule(rel_path: str) -> str:
     return f"- /{escape_pattern(rel)}/"
 
 
+def exclude_rules(rel_path: str) -> tuple[str, str]:
+    """Every rule needed to exclude one item, whether it is a file or a folder.
+
+    rclone matches a pattern ending in ``/`` against directories only, and one
+    without it against files only. The selection does not record which kind an
+    item is, so both rules are always written. Each is anchored at both ends:
+    neither matches a sibling with a longer name.
+
+    Args:
+        rel_path: The item, as for :func:`exclude_rule`.
+
+    Returns:
+        The file rule, then the directory rule of :func:`exclude_rule`.
+
+    Raises:
+        ValueError: ``rel_path`` is empty or is only separators.
+    """
+    folder_rule = exclude_rule(rel_path)
+    file_rule = folder_rule[:-1]
+    if file_rule[-1].isspace():
+        # A trailing space would be trimmed when the filters file is read back;
+        # as a one-character class it survives.
+        file_rule = f"{file_rule[:-1]}[{file_rule[-1]}]"
+    return file_rule, folder_rule
+
+
 def render(excluded_paths: Iterable[str] = (), *,
            header: bool = True,
            extra_rules: Sequence[str] = ()) -> str:
@@ -165,8 +192,8 @@ def render(excluded_paths: Iterable[str] = (), *,
     Layout: the banner, then :data:`~onedriveui.constants.MANDATORY_EXCLUDES`
     **verbatim and first** (they are the ones invariants I11 and I13 depend on,
     and first-match-wins means order is semantics), then any caller-supplied
-    extra rules, then one anchored directory rule per unchecked folder, sorted so
-    two identical folder sets always render byte-identically — which is what
+    extra rules, then the anchored rules of each excluded item, sorted so
+    two identical selections always render byte-identically — which is what
     makes :func:`write` able to say "unchanged" and skip a resync.
 
     There is deliberately **no** trailing ``- **``. This is the "sync everything
@@ -175,7 +202,7 @@ def render(excluded_paths: Iterable[str] = (), *,
     rules through ``extra_rules``.
 
     Args:
-        excluded_paths: Folders the user unchecked, relative to the sync root.
+        excluded_paths: Files and folders to exclude, relative to the sync root.
             Duplicates and stray separators are tolerated.
         header: Emit the banner. Off only for a diff-friendly comparison.
         extra_rules: Fully-formed rules to insert after the mandatory block —
@@ -211,7 +238,8 @@ def render(excluded_paths: Iterable[str] = (), *,
     if folders:
         lines.append("")
         lines.append(_SECTION_USER)
-        lines.extend(exclude_rule(folder) for folder in folders)
+        for folder in folders:
+            lines.extend(exclude_rules(folder))
 
     text = "\n".join(lines) + "\n"
     validate(text.splitlines())

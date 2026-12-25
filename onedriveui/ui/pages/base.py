@@ -20,7 +20,11 @@ from onedriveui.ui.widgets.controls import ToggleSwitch
 
 __all__ = ["RESTART_REQUIRED_KEYS", "SettingsPage"]
 
-#: Config keys that a running mount cannot pick up.
+#: Config keys the rclone page offers that `MountController.build_argv()` turns
+#: into mount arguments, which a running mount cannot pick up.
+#:
+#: `mount.allow_other` and `mount.links` are not here: `build_argv()` never
+#: passes either, so restarting the mount would not apply them.
 #:
 #: `options/set` on the `vfs` block is accepted, returns `{}`, and changes
 #: nothing about the live VFS — so a client that applied one of these and said
@@ -28,10 +32,16 @@ __all__ = ["RESTART_REQUIRED_KEYS", "SettingsPage"]
 #: not in effect. These say so before they apply.
 RESTART_REQUIRED_KEYS: Final[frozenset[str]] = frozenset({
     "mount.vfs_cache_max_size_gb", "mount.vfs_cache_max_age_hours",
-    "mount.vfs_cache_min_free_space_gb", "mount.dir_cache_time_s",
-    "mount.poll_interval_s", "mount.read_chunk_size_mb",
-    "mount.write_back_s", "mount.transfers", "mount.checkers",
-    "mount.allow_other", "mount.links", "mount.umask",
+    "mount.vfs_cache_min_free_space_gb", "mount.cache_dir",
+    "mount.write_back_s", "mount.fast_fingerprint",
+    "mount.dir_cache_time_s", "mount.poll_interval_s",
+    "mount.attr_timeout_ms",
+    "mount.read_chunk_size_mb", "mount.read_chunk_size_limit_mb",
+    "mount.transfers", "mount.checkers",
+    "mount.tpslimit", "mount.tpslimit_burst",
+    "mount.retries", "mount.low_level_retries",
+    "mount.file_perms", "mount.dir_perms", "mount.umask",
+    "mount.extra_args",
 })
 
 
@@ -138,6 +148,7 @@ class SettingsPage(QWidget):
         from onedriveui import config as config_module
         from onedriveui.bus import BUS
 
+        before = self._read(key, None)
         if not self._set_value(key, value):
             return False                # unchanged, or an unknown key
         try:
@@ -146,6 +157,9 @@ class SettingsPage(QWidget):
             # Under the page's own logger name, so the log says which page.
             logging.getLogger(type(self).__module__).error(
                 "could not save %s", key, exc_info=True)
+            # `save()` validates the whole config, so a refused value left in
+            # memory would make every later save fail too.
+            self._set_value(key, before)
             return False
         BUS.config_changed.emit(key)
         self.changed.emit(key)
