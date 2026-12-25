@@ -31,9 +31,9 @@ from typing import Any, Final
 
 from PySide6.QtCore import QObject, Signal
 
-from onedriveui.errors import DaemonUnavailable, RcError
 from onedriveui.models import AccountInfo, JobHandle, RemoteFolderNode
 from onedriveui.rc import ops
+from onedriveui.rc.client import RC_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ class RemoteBrowser(QObject):
         try:
             nodes = ops.list_dir(self.account.fs, rel_path, ep=endpoint,
                                  dirs_only=dirs_only, recurse=False)
-        except (RcError, DaemonUnavailable, OSError) as exc:
+        except RC_FAILURES as exc:
             log.warning("could not list %s:%s", self.account.remote, rel_path,
                         exc_info=True)
             self.failed.emit(rel_path, str(exc))
@@ -138,7 +138,7 @@ class RemoteBrowser(QObject):
             return None
         try:
             return ops.stat(self.account.fs, rel_path, ep=endpoint)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.debug("could not stat %s", rel_path, exc_info=True)
             return None
 
@@ -189,7 +189,7 @@ class RemoteBrowser(QObject):
         remote = f"{self.account.remote}:{rel_path}" if rel_path else self.account.fs
         try:
             return ops.size(remote, ep=endpoint)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.warning("could not start a size job for %s", rel_path,
                         exc_info=True)
             return None

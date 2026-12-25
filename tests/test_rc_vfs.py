@@ -39,6 +39,7 @@ import pytest
 from onedriveui.errors import DaemonUnavailable, RcError, SafetyRefusal
 from onedriveui.models import DiskCacheInfo, FileState, QueueItem
 from onedriveui.rc import vfs as vfs_mod
+from onedriveui.rc import vfs_cache as vfs_cache_mod
 from onedriveui.rc.vfs import (
     FORCE_UPLOAD_EXPIRY,
     QUEUE_RACE_MESSAGE,
@@ -998,14 +999,16 @@ class TestModuleHygiene:
     def test_imports_no_widgets(self):
         """`vfs` runs on the IOPool; a QWidget import there is a threading bug
         waiting to happen (ARCHITECTURE §7.6)."""
-        source = Path(vfs_mod.__file__).read_text(encoding="utf-8")
+        source = "".join(Path(mod.__file__).read_text(encoding="utf-8")
+                         for mod in (vfs_mod, vfs_cache_mod))
         assert "QtWidgets" not in source
         assert "QtGui" not in source
 
     def test_never_hand_derives_a_cache_path(self):
         """I4: the fallbacks in `paths` are for a daemon that will not answer,
         and `vfs` is the module that always can ask."""
-        source = Path(vfs_mod.__file__).read_text(encoding="utf-8")
+        source = "".join(Path(mod.__file__).read_text(encoding="utf-8")
+                         for mod in (vfs_mod, vfs_cache_mod))
         assert "rclone_vfs_dir" not in source
         assert "rclone_vfs_meta_dir" not in source
 

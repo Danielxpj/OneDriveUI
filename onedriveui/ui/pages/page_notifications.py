@@ -14,18 +14,14 @@ place, so a toggle cannot be honoured by the tray and ignored by the notifier.
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Final
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QWidget
 
 from onedriveui.strings import SETTINGS
-from onedriveui.ui.theme import SPACING
-from onedriveui.ui.widgets.containers import SectionHeading, SettingsCard
+from onedriveui.ui.pages.base import SettingsPage
+from onedriveui.ui.widgets.containers import SettingsCard
 from onedriveui.ui.widgets.controls import ToggleSwitch
-
-log = logging.getLogger(__name__)
 
 __all__ = ["NotificationsPage", "TOGGLES"]
 
@@ -56,7 +52,7 @@ TOGGLES: Final[tuple[tuple[str, str], ...]] = (
 )
 
 
-class NotificationsPage(QWidget):
+class NotificationsPage(SettingsPage):
     """One switch per notification kind, applied immediately.
 
     Args:
@@ -70,64 +66,25 @@ class NotificationsPage(QWidget):
         changed: The dotted key that was just written.
     """
 
-    changed = Signal(str)
+    HEADING = SETTINGS.NAV_NOTIFICATIONS
 
     def __init__(self, account: Any, *, config: Any = None,
                  supervisor: Any = None, services: Any = None,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.account = account
-        self._config = config
+        super().__init__(account, config=config, supervisor=supervisor,
+                         services=services, parent=parent)
         self._switches: dict[str, ToggleSwitch] = {}
 
-        column = QVBoxLayout(self)
-        column.setContentsMargins(SPACING["l"], SPACING["l"],
-                                  SPACING["l"], SPACING["l"])
-        column.setSpacing(SPACING["m"])
-        column.addWidget(SectionHeading(SETTINGS.NAV_NOTIFICATIONS, self))
-
+        column = self._column
         for label, key in TOGGLES:
             column.addWidget(self._toggle(label, key))
         column.addStretch(1)
 
     def _toggle(self, label: str, key: str) -> QWidget:
-        switch = ToggleSwitch(self)
-        switch.setChecked(bool(self._read(key, True)))
-        switch.toggled.connect(lambda on, k=key: self._write(k, on))
+        switch = self._switch(key, True)
         self._switches[key] = switch
         return SettingsCard(label, self, content=switch, action_icon=False)
 
     def switch(self, key: str) -> ToggleSwitch | None:
         """One switch by its dotted key, for tests and deep links."""
         return self._switches.get(key)
-
-    # ═════════════════════════════════════════════════════════════════════════
-    # Config
-    # ═════════════════════════════════════════════════════════════════════════
-
-    def _read(self, key: str, default: Any) -> Any:
-        if self._config is None:
-            return default
-        # Scoped to THIS page's account. `Config.get`/`set` otherwise resolve
-        # every account key against the *active* account, so a Settings window
-        # opened on the second account silently read and edited the first one's.
-        return self._config.get(
-            key, default, account_id=getattr(self.account, "id", None))
-
-    def _write(self, key: str, value: Any) -> None:
-        if self._config is None:
-            return
-        from onedriveui import config as config_module
-        from onedriveui.bus import BUS
-
-        if not self._config.set(
-                key, value,
-                account_id=getattr(self.account, "id", None)):
-            return
-        try:
-            config_module.save(self._config)
-        except Exception:  # noqa: BLE001
-            log.error("could not save %s", key, exc_info=True)
-            return
-        BUS.config_changed.emit(key)
-        self.changed.emit(key)

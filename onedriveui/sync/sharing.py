@@ -31,7 +31,6 @@ from PySide6.QtCore import QObject, Signal
 
 from onedriveui.constants import WEB_ROOT
 from onedriveui.data import repo_files
-from onedriveui.errors import DaemonUnavailable, RcError
 from onedriveui.models import (
     AccountInfo,
     LinkScope,
@@ -40,6 +39,7 @@ from onedriveui.models import (
     utcnow_iso,
 )
 from onedriveui.rc import ops
+from onedriveui.rc.client import RC_FAILURES
 from onedriveui.strings import DIALOG
 
 log = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ class ShareService(QObject):
             url = ops.publiclink(
                 self.account.fs, rel_path, ep=endpoint,
                 expire=f"{expire_days}d" if expire_days else None)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.error("could not create a share link for %s", rel_path,
                       exc_info=True)
             return None

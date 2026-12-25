@@ -39,8 +39,10 @@ from typing import Any, Iterable, Mapping, Sequence
 from onedriveui.constants import (
     TRASH_RETENTION_DAYS_BUSINESS, TRASH_RETENTION_DAYS_PERSONAL,
 )
-from onedriveui.data import db
-from onedriveui.data.writer import WRITER, DbWriter
+from onedriveui.data._repo import enum_or as _enum
+from onedriveui.data._repo import ro_or_default as _ro
+from onedriveui.data._repo import writer_or_default as _w
+from onedriveui.data.writer import DbWriter
 from onedriveui.models import (
     CacheEntry, FileState, FileStatus, KfmFolder, LinkScope, LinkType,
     PinRecord, ShareLink, TrashEntry, VersionEntry, parse_iso, utcnow_iso,
@@ -75,26 +77,6 @@ TRASH_RETENTION_DAYS: dict[str, int] = {
 # ─────────────────────────────────────────────────────────────────────────────
 # Plumbing
 # ─────────────────────────────────────────────────────────────────────────────
-
-def _w(writer: DbWriter | None) -> DbWriter:
-    """The writer to submit to. Explicit beats the singleton, for tests."""
-    return writer if writer is not None else WRITER
-
-
-def _ro(conn: sqlite3.Connection | None) -> sqlite3.Connection:
-    """This thread's read-only connection, unless one was supplied."""
-    return conn if conn is not None else db.open_ro()
-
-
-def _enum(cls: type, value: Any, fallback: Any) -> Any:
-    """Coerce a stored string back to its enum, defaulting on an unknown one."""
-    if value is None:
-        return fallback
-    try:
-        return cls(value)
-    except ValueError:
-        return fallback
-
 
 def _chunks(items: Sequence[Any], size: int = 400) -> Iterable[Sequence[Any]]:
     """Split a sequence so no query exceeds SQLite's parameter limit.

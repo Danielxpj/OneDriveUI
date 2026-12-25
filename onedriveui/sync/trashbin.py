@@ -43,7 +43,6 @@ from onedriveui.constants import (
     WEB_RECYCLE_BIN,
 )
 from onedriveui.data import repo_files
-from onedriveui.errors import DaemonUnavailable, RcError
 from onedriveui.models import (
     AccountInfo,
     AccountKind,
@@ -53,6 +52,7 @@ from onedriveui.models import (
     utcnow_iso,
 )
 from onedriveui.rc import ops
+from onedriveui.rc.client import RC_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ class TrashBin(QObject):
         try:
             ops.movefile(self.account.fs, rel_path,
                          self.account.fs, destination, ep=endpoint)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.error("could not move %s into the trash", rel_path, exc_info=True)
             return None
 
@@ -240,7 +240,7 @@ class TrashBin(QObject):
                 target = _free_name(self.account.fs, target, endpoint)
                 log.info("%s is occupied; restoring alongside as %s",
                          entry.rel_path, target)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.error("could not check whether %s is occupied; not restoring",
                       entry.rel_path, exc_info=True)
             return False
@@ -248,7 +248,7 @@ class TrashBin(QObject):
         try:
             ops.movefile(self.account.fs, entry.trash_path,
                          self.account.fs, target, ep=endpoint)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.error("could not restore %s", entry.rel_path, exc_info=True)
             return False
 
@@ -294,7 +294,7 @@ class TrashBin(QObject):
                     ops.purge(self.account.fs, entry.trash_path, ep=endpoint)
                 else:
                     ops.deletefile(self.account.fs, entry.trash_path, ep=endpoint)
-            except (RcError, DaemonUnavailable, OSError):
+            except RC_FAILURES:
                 log.warning("could not purge %s", entry.trash_path, exc_info=True)
                 continue
             # The bytes are gone for good, so the row must go with them.

@@ -112,6 +112,9 @@ class ResyncDialog(BaseDialog):
     requires before a resync may run at all.
     """
 
+    #: Only an explicit "Continue" approves. Feeds invariant I15.
+    APPROVES_ON = DialogResult.SECONDARY
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(DialogSpec(
             title=DIALOG.RESYNC_TITLE,
@@ -123,10 +126,6 @@ class ResyncDialog(BaseDialog):
             secondary=DIALOG.CONTINUE,
             dismissible=False,
         ), parent)
-
-    def approved(self) -> bool:
-        """True only on an explicit "Continue". Feeds invariant I15."""
-        return self.result_choice is DialogResult.SECONDARY
 
 
 class UnlinkDialog(BaseDialog):
@@ -142,6 +141,8 @@ class UnlinkDialog(BaseDialog):
     dialog can say so because it is true.
     """
 
+    APPROVES_ON = DialogResult.SECONDARY
+
     def __init__(self, account_name: str = "",
                  parent: QWidget | None = None) -> None:
         super().__init__(DialogSpec(
@@ -151,9 +152,6 @@ class UnlinkDialog(BaseDialog):
             secondary=DIALOG.CONTINUE,
         ), parent)
         self.account_name = account_name
-
-    def approved(self) -> bool:
-        return self.result_choice is DialogResult.SECONDARY
 
 
 class ResetDialog(BaseDialog):
@@ -168,6 +166,8 @@ class ResetDialog(BaseDialog):
     wording is reassuring.
     """
 
+    APPROVES_ON = DialogResult.SECONDARY
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(DialogSpec(
             title=DIALOG.RESET_TITLE,
@@ -175,9 +175,6 @@ class ResetDialog(BaseDialog):
             primary=DIALOG.CANCEL,
             secondary=DIALOG.CONTINUE,
         ), parent)
-
-    def approved(self) -> bool:
-        return self.result_choice is DialogResult.SECONDARY
 
 
 class StopBackupDialog(BaseDialog):
@@ -193,6 +190,8 @@ class StopBackupDialog(BaseDialog):
     stopping the backup everywhere is almost never what was meant.
     """
 
+    APPROVES_ON = DialogResult.SECONDARY
+
     def __init__(self, folder: str, parent: QWidget | None = None,
                  *, offer_this_computer_only: bool = False) -> None:
         super().__init__(DialogSpec(
@@ -204,6 +203,3 @@ class StopBackupDialog(BaseDialog):
         ), parent)
         self.folder = folder
         self.this_computer_only = offer_this_computer_only
-
-    def approved(self) -> bool:
-        return self.result_choice is DialogResult.SECONDARY

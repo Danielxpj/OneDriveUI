@@ -74,6 +74,7 @@ from onedriveui.constants import SPINNER_FRAME_MS
 from onedriveui.models import (
     AccountInfo,
     Facts,
+    PAUSED_STATES,
     PauseReason,
     RecoveryAction,
     SyncState,
@@ -332,8 +333,7 @@ class TrayItem(QObject):
             self._add(MENU.UNLOCK_VAULT, self._vault.unlock)
 
     def _is_paused(self) -> bool:
-        return self._state in (SyncState.PAUSED_MANUAL, SyncState.PAUSED_METERED,
-                               SyncState.PAUSED_BATTERY, SyncState.PAUSED_QUOTA)
+        return self._state in PAUSED_STATES
 
     # ═════════════════════════════════════════════════════════════════════════
     # Actions — every one through `do()` or the bus

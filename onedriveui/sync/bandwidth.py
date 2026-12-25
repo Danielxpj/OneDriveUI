@@ -41,9 +41,9 @@ from onedriveui.constants import (
     BANDWIDTH_FLOOR_KB,
     KB,
 )
-from onedriveui.errors import DaemonUnavailable, RcError
 from onedriveui.models import BandwidthState, RcEndpoint
 from onedriveui.rc import ops
+from onedriveui.rc.client import RC_FAILURES
 from onedriveui.units import format_bwlimit
 
 log = logging.getLogger(__name__)
@@ -144,7 +144,7 @@ class BandwidthController(QObject):
     def _send(self, endpoint: RcEndpoint, rate: str) -> bool:
         try:
             ops.set_bwlimit(rate, ep=endpoint)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.warning("could not set the bandwidth limit on %s",
                         getattr(endpoint, "kind", "?"), exc_info=True)
             return False

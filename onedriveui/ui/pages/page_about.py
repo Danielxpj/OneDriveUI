@@ -29,12 +29,11 @@ import logging
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QWidget
 
 from onedriveui import APP_NAME, __version__
 from onedriveui.strings import DIALOG, SETTINGS
-from onedriveui.ui.theme import SPACING
-from onedriveui.ui.widgets.containers import SectionHeading, SettingsCard
+from onedriveui.ui.pages.base import SettingsPage
 from onedriveui.ui.widgets.controls import ButtonVariant, FluentButton
 from onedriveui.units import human_bytes
 
@@ -43,7 +42,7 @@ log = logging.getLogger(__name__)
 __all__ = ["AboutPage"]
 
 
-class AboutPage(QWidget):
+class AboutPage(SettingsPage):
     """Versions, the orphaned-cache reclaim, the disk-usage note, diagnostics.
 
     Args:
@@ -57,24 +56,17 @@ class AboutPage(QWidget):
         reclaimed: Bytes freed by the orphaned-cache reclaim.
     """
 
+    HEADING = SETTINGS.NAV_ABOUT
+
     reclaimed = Signal(int)
 
     def __init__(self, account: Any, *, config: Any = None,
                  supervisor: Any = None, services: Any = None,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.account = account
-        self._config = config
-        self._supervisor = supervisor
-        self._services = dict(services or {})
-        self._cards: dict[str, QWidget] = {}
+        super().__init__(account, config=config, supervisor=supervisor,
+                         services=services, parent=parent)
 
-        column = QVBoxLayout(self)
-        column.setContentsMargins(SPACING["l"], SPACING["l"],
-                                  SPACING["l"], SPACING["l"])
-        column.setSpacing(SPACING["m"])
-
-        column.addWidget(SectionHeading(SETTINGS.NAV_ABOUT, self))
+        column = self._column
         column.addWidget(self._versions())
         column.addWidget(self._orphaned_cache())
         column.addWidget(self._disk_usage_note())
@@ -86,11 +78,8 @@ class AboutPage(QWidget):
     # ═════════════════════════════════════════════════════════════════════════
 
     def _versions(self) -> QWidget:
-        card = SettingsCard(f"{APP_NAME} {__version__}", self,
-                            description=self._rclone_version(),
-                            action_icon=False)
-        self._cards["versions"] = card
-        return card
+        return self._add_card("versions", f"{APP_NAME} {__version__}",
+                              description=self._rclone_version())
 
     def _rclone_version(self) -> str:
         """rclone's version, or a note that it is missing.
@@ -117,10 +106,8 @@ class AboutPage(QWidget):
         button = FluentButton(SETTINGS.FREE_UP_SPACE, self,
                               variant=ButtonVariant.STANDARD)
         button.clicked.connect(self._on_reclaim)
-        card = SettingsCard(
-            SETTINGS.FREE_UP_SPACE, self, description="",
-            content=button, action_icon=False)
-        self._cards["orphaned_cache"] = card
+        card = self._add_card("orphaned_cache", SETTINGS.FREE_UP_SPACE,
+                              content=button)
         # Filled in when the measurement comes back; see the method's docstring
         # for why it must not happen on this thread.
         self._measure_orphans_async()
@@ -186,19 +173,14 @@ class AboutPage(QWidget):
         """
         note = QLabel(DIALOG.DU_ON_MOUNT_NOTE, self)
         note.setWordWrap(True)
-        card = SettingsCard(DIALOG.WHERE_ARE_MY_FILES, self, content=note,
-                            action_icon=False)
-        self._cards["disk_usage"] = card
-        return card
+        return self._add_card("disk_usage", DIALOG.WHERE_ARE_MY_FILES,
+                              content=note)
 
     def _diagnostics(self) -> QWidget:
         button = FluentButton(DIALOG.SAVE, self, variant=ButtonVariant.STANDARD)
         button.clicked.connect(self._on_diagnostics)
-        card = SettingsCard(DIALOG.WHERE_ARE_MY_FILES, self,
-                            description=SETTINGS.ADVANCED,
-                            content=button, action_icon=False)
-        self._cards["diagnostics"] = card
-        return card
+        return self._add_card("diagnostics", DIALOG.WHERE_ARE_MY_FILES,
+                              description=SETTINGS.ADVANCED, content=button)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Actions
@@ -227,6 +209,3 @@ class AboutPage(QWidget):
             log.error("could not build the diagnostics bundle", exc_info=True)
             return
         log.info("diagnostics bundle written to %s", bundle)
-
-    def card(self, key: str) -> QWidget | None:
-        return self._cards.get(key)

@@ -41,7 +41,6 @@ caller issues ``RcClient.call()`` itself and feeds the reply to the matching
 
 from __future__ import annotations
 
-import base64
 import http.client
 import json
 import logging
@@ -63,7 +62,9 @@ from onedriveui.models import (
     utcnow_iso,
 )
 from onedriveui.rc import guards
-from onedriveui.rc.client import build_params, call_blocking
+from onedriveui.rc.client import basic_auth_header, build_params, call_blocking
+from onedriveui.rc.coerce import as_int as _int
+from onedriveui.rc.coerce import as_str as _str
 
 __all__ = [
     "BwLimit",
@@ -224,19 +225,8 @@ class BwLimit:
 # Coercion helpers — every rc field is read with .get()
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
 def _bool(value: Any) -> bool:
     return bool(value)
-
-
-def _str(value: Any, default: str = "") -> str:
-    return default if value is None else str(value)
 
 
 def _strings(value: Any) -> tuple[str, ...]:
@@ -1076,7 +1066,7 @@ def uploadfile(local_path: Path | str, fs: str, remote: str = "", *,
     headers = {
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Content-Length": str(len(preamble) + file_size + len(epilogue)),
-        "Authorization": _basic_auth(ep),
+        "Authorization": basic_auth_header(ep),
     }
     # Opened outside the network try/except on purpose: an unreadable source
     # file is the caller's problem and must surface as the OSError it is, never
@@ -1109,18 +1099,6 @@ def uploadfile(local_path: Path | str, fs: str, remote: str = "", *,
     log.info("uploaded %s -> %s%s (%d bytes)", source.name, fs,
              f"/{directory}" if directory else "", file_size)
     return f"{directory}/{filename}" if directory else filename
-
-
-def _basic_auth(ep: RcEndpoint) -> str:
-    """The ``Authorization`` header for ``ep``.
-
-    ``--rc-no-auth`` exempts nothing in v1.75.0 (all 101 commands report
-    ``NoAuth: false``), so credentials are attached unconditionally, exactly as
-    ``rc.client`` does.
-    """
-    token = base64.b64encode(
-        f"{ep.user}:{ep.password}".encode()).decode("ascii")
-    return f"Basic {token}"
 
 
 def _error_body(raw: bytes, path: str, status: int,

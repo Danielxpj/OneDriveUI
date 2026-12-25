@@ -25,10 +25,8 @@ them what is true.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
-from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QLabel,
     QSpinBox,
@@ -38,9 +36,9 @@ from PySide6.QtWidgets import (
 
 from onedriveui.constants import BANDWIDTH_CEIL_KB, BANDWIDTH_FLOOR_KB
 from onedriveui.strings import DIALOG, SETTINGS
+from onedriveui.ui.pages.base import SettingsPage
 from onedriveui.ui.theme import SPACING
 from onedriveui.ui.widgets.containers import (
-    SectionHeading,
     SettingsCard,
     SettingsExpander,
 )
@@ -50,12 +48,10 @@ from onedriveui.ui.widgets.controls import (
     ToggleSwitch,
 )
 
-log = logging.getLogger(__name__)
-
 __all__ = ["SyncPage"]
 
 
-class SyncPage(QWidget):
+class SyncPage(SettingsPage):
     """Backup, camera and screenshots, autostart, pause policy, Advanced.
 
     Args:
@@ -69,24 +65,15 @@ class SyncPage(QWidget):
         changed: The dotted key that was just written.
     """
 
-    changed = Signal(str)
+    HEADING = SETTINGS.NAV_SYNC
 
     def __init__(self, account: Any, *, config: Any = None,
                  supervisor: Any = None, services: Any = None,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.account = account
-        self._config = config
-        self._supervisor = supervisor
-        self._services = dict(services or {})
-        self._cards: dict[str, QWidget] = {}
+        super().__init__(account, config=config, supervisor=supervisor,
+                         services=services, parent=parent)
 
-        column = QVBoxLayout(self)
-        column.setContentsMargins(SPACING["l"], SPACING["l"],
-                                  SPACING["l"], SPACING["l"])
-        column.setSpacing(SPACING["m"])
-
-        column.addWidget(SectionHeading(SETTINGS.NAV_SYNC, self))
+        column = self._column
         column.addWidget(self._backup_card())
         column.addWidget(self._toggle_card(SETTINGS.START_AT_SIGNIN,
                                            "app.autostart"))
@@ -116,13 +103,8 @@ class SyncPage(QWidget):
         through the same :meth:`_write`, so "immediate apply" is a property of
         the page rather than something each control remembers to do.
         """
-        switch = ToggleSwitch(self)
-        switch.setChecked(bool(self._read(key, False)))
-        switch.toggled.connect(lambda on, k=key: self._write(k, on))
-        card = SettingsCard(title, self, description=description,
-                            content=switch, action_icon=False)
-        self._cards[key] = card
-        return card
+        return self._add_card(key, title, description=description,
+                              content=self._switch(key))
 
     def _advanced(self) -> QWidget:
         """The Advanced expander: collaboration, bandwidth, FOD, exclusions."""
@@ -145,11 +127,9 @@ class SyncPage(QWidget):
         switch.toggled.connect(
             lambda on: self._write("conflicts.policy",
                                    "keep_both" if on else "ask"))
-        card = SettingsCard(SETTINGS.FILE_COLLAB, self,
-                            description=SETTINGS.COLLAB_KEEP_BOTH,
-                            content=switch, action_icon=False, boxed=False)
-        self._cards["collaboration"] = card
-        return card
+        return self._add_card("collaboration", SETTINGS.FILE_COLLAB,
+                              description=SETTINGS.COLLAB_KEEP_BOTH,
+                              content=switch, boxed=False)
 
     def _bandwidth(self) -> QWidget:
         """Two spinners in KB/s, and the note that they are global.
@@ -185,10 +165,8 @@ class SyncPage(QWidget):
         note.setWordWrap(True)
         column.addWidget(note)
 
-        card = SettingsCard(SETTINGS.BANDWIDTH, self, content=holder,
-                            action_icon=False, boxed=False)
-        self._cards["bandwidth"] = card
-        return card
+        return self._add_card("bandwidth", SETTINGS.BANDWIDTH, content=holder,
+                              boxed=False)
 
     def _rate_spinner(self, key: str) -> QSpinBox:
         spinner = QSpinBox(self)
@@ -215,10 +193,9 @@ class SyncPage(QWidget):
         self._download_all.clicked.connect(self._on_download_all)
         column.addWidget(self._download_all)
 
-        card = SettingsCard(SETTINGS.FOD, self, description=SETTINGS.FOD_DESC,
-                            content=holder, action_icon=False, boxed=False)
-        self._cards["fod"] = card
-        return card
+        return self._add_card("fod", SETTINGS.FOD,
+                              description=SETTINGS.FOD_DESC, content=holder,
+                              boxed=False)
 
     def _excluded_extensions(self) -> QWidget:
         from PySide6.QtWidgets import QLineEdit
@@ -229,20 +206,8 @@ class SyncPage(QWidget):
             lambda: self._write("files.excluded_extensions",
                                 [x.strip() for x in field.text().split(",")
                                  if x.strip()]))
-        card = SettingsCard(SETTINGS.EXCLUDED_EXT, self, content=field,
-                            action_icon=False, boxed=False)
-        self._cards["excluded"] = card
-        return card
-
-    def _labelled(self, text: str, control: QWidget,
-                  parent: QWidget) -> QWidget:
-        holder = QWidget(parent)
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(SPACING["xs"])
-        column.addWidget(QLabel(text, holder))
-        column.addWidget(control)
-        return holder
+        return self._add_card("excluded", SETTINGS.EXCLUDED_EXT, content=field,
+                              boxed=False)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Actions
@@ -290,44 +255,3 @@ class SyncPage(QWidget):
     def _remote_bytes(self) -> int:
         quota = self._services.get("quota")
         return int(getattr(quota.current(), "used", 0)) if quota else 0
-
-    # ═════════════════════════════════════════════════════════════════════════
-    # Config
-    # ═════════════════════════════════════════════════════════════════════════
-
-    def _read(self, key: str, default: Any) -> Any:
-        if self._config is None:
-            return default
-        # Scoped to THIS page's account. `Config.get`/`set` otherwise resolve
-        # every account key against the *active* account, so a Settings window
-        # opened on the second account silently read and edited the first one's.
-        return self._config.get(
-            key, default, account_id=getattr(self.account, "id", None))
-
-    def _write(self, key: str, value: Any) -> None:
-        """Write one dotted key, atomically, and announce it.
-
-        Immediate apply: there is no Save button on this page, so the write and
-        the signal happen on the toggle. The engine picks the change up on its
-        next tick, which is at most two seconds away.
-        """
-        if self._config is None:
-            return
-        from onedriveui import config as config_module
-        from onedriveui.bus import BUS
-
-        if not self._config.set(
-                key, value,
-                account_id=getattr(self.account, "id", None)):
-            return                      # unchanged, or an unknown key
-        try:
-            config_module.save(self._config)
-        except Exception:  # noqa: BLE001 - a failed save must not lose the window
-            log.error("could not save %s", key, exc_info=True)
-            return
-        BUS.config_changed.emit(key)
-        self.changed.emit(key)
-
-    def card(self, key: str) -> QWidget | None:
-        """One card by key, for tests and for deep-link navigation."""
-        return self._cards.get(key)

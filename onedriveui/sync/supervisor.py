@@ -64,6 +64,7 @@ from onedriveui.models import (
     IssueSeverity,
     MountHealth,
     NotificationId,
+    PAUSED_STATES,
     PauseReason,
     RecoveryAction,
     SyncIssue,
@@ -110,12 +111,6 @@ _PAUSE_REASON: dict[SyncState, PauseReason] = {
     SyncState.PAUSED_BATTERY: PauseReason.BATTERY,
     SyncState.PAUSED_QUOTA: PauseReason.QUOTA,
 }
-
-#: The states in which the upload queue must be held back on every tick.
-_PAUSED_STATES: frozenset[SyncState] = frozenset({
-    SyncState.PAUSED_MANUAL, SyncState.PAUSED_METERED,
-    SyncState.PAUSED_BATTERY, SyncState.PAUSED_QUOTA,
-})
 
 
 class Supervisor(QObject):
@@ -356,7 +351,7 @@ class Supervisor(QObject):
         # upload immediately if nothing re-deferred it." It was reachable only
         # from a transition effect, so a pause held whatever was already queued
         # and let everything saved afterwards straight through.
-        if new in _PAUSED_STATES:
+        if new in PAUSED_STATES:
             self._enforce_pause()
 
         self._run_due_jobs()

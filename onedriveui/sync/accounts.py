@@ -35,9 +35,10 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 
 from onedriveui.bus import BUS
-from onedriveui.errors import DaemonUnavailable, RcError, SafetyRefusal
+from onedriveui.errors import SafetyRefusal
 from onedriveui.models import AccountInfo, AccountKind, RcEndpoint, utcnow_iso
 from onedriveui.rc import auth, conf, ops
+from onedriveui.rc.client import RC_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -201,7 +202,7 @@ class AccountManager(QObject):
             return account
         try:
             nodes = ops.list_dir(account.fs, "", ep=endpoint, metadata=True)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.debug("could not list %s to resolve its identity",
                       account.remote, exc_info=True)
             return account
@@ -300,7 +301,7 @@ class AccountManager(QObject):
         if endpoint is not None:
             try:
                 removed = auth.unlink_account(account.remote, ep=endpoint)
-            except (RcError, DaemonUnavailable, OSError):
+            except RC_FAILURES:
                 log.error("could not remove %s from rclone.conf",
                           account.remote, exc_info=True)
         else:

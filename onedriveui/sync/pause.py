@@ -50,9 +50,9 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from onedriveui.bus import BUS
 from onedriveui.data import repo_files
-from onedriveui.errors import DaemonUnavailable, RcError
 from onedriveui.models import AccountInfo, PauseReason, RcEndpoint, parse_iso
 from onedriveui.rc import vfs
+from onedriveui.rc.client import RC_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -333,7 +333,7 @@ class PauseManager(QObject):
             return 0
         try:
             deferred = vfs.defer_uploads(ep, DEFER_HORIZON_S)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             # A daemon that cannot be reached is not uploading either, so this
             # is a delay rather than a failure of the pause.
             log.warning("could not defer the upload queue for %s",
@@ -361,7 +361,7 @@ class PauseManager(QObject):
                     continue
                 vfs.force_upload_now(ep, item.id)
                 released += 1
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             # The horizon expires on its own, so the queue drains regardless;
             # this only makes it immediate.
             log.warning("could not flush the upload queue for %s",

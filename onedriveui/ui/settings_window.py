@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from onedriveui.constants import SETTINGS_H, SETTINGS_W
 from onedriveui.strings import SETTINGS
 from onedriveui.ui.pages import PAGES
+from onedriveui.ui.pages.base import RESTART_REQUIRED_KEYS
 from onedriveui.ui.widgets.chrome import NavigationView
 
 log = logging.getLogger(__name__)
@@ -54,20 +55,6 @@ NAV_ITEMS: Final[tuple[tuple[str, str, str], ...]] = (
     ("rclone", SETTINGS.NAV_RCLONE, "nav_rclone"),
     ("about", SETTINGS.NAV_ABOUT, "nav_about"),
 )
-
-#: Config keys that a running mount cannot pick up.
-#:
-#: `options/set` on the `vfs` block is accepted, returns `{}`, and changes
-#: nothing about the live VFS — so a client that applied one of these and said
-#: nothing would leave the user watching a setting that is saved, displayed, and
-#: not in effect. These say so before they apply.
-RESTART_REQUIRED_KEYS: Final[frozenset[str]] = frozenset({
-    "mount.vfs_cache_max_size_gb", "mount.vfs_cache_max_age_hours",
-    "mount.vfs_cache_min_free_space_gb", "mount.dir_cache_time_s",
-    "mount.poll_interval_s", "mount.read_chunk_size_mb",
-    "mount.write_back_s", "mount.transfers", "mount.checkers",
-    "mount.allow_other", "mount.links", "mount.umask",
-})
 
 
 class SettingsWindow(QWidget):

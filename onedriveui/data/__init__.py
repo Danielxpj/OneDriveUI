@@ -18,6 +18,7 @@ WP-01 added the Python around it:
   * ``repo_files.py`` — ``pins``, ``cache_index``, ``versions``, ``trashbin``,
     ``share_links``, ``notifications``, ``kv``, ``folder_selection``,
     ``kfm_folder``, ``dialog_seen``.
+  * ``_repo.py``      — the plumbing those two share.
 
 The submodules are **not** imported here. ``writer.py`` pulls in
 ``PySide6.QtCore``, and ``models.py`` must stay importable with the stdlib

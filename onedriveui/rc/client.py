@@ -54,8 +54,10 @@ from onedriveui.rc import guards
 __all__ = [
     "JOBID_HEADER",
     "JobWatcher",
+    "RC_FAILURES",
     "RcCall",
     "RcClient",
+    "basic_auth_header",
     "build_params",
     "call_blocking",
     "is_alive",
@@ -65,6 +67,11 @@ log = logging.getLogger(__name__)
 
 #: Present on every rc response, synchronous calls included.
 JOBID_HEADER = "X-Rclone-Jobid"
+
+#: "The rc call failed", for ``except`` clauses: the daemon answered an error, did
+#: not answer, or the socket broke. :class:`~onedriveui.errors.DaemonUnavailable`
+#: is an ``RcError``, so it is covered without being named.
+RC_FAILURES = (RcError, OSError)
 
 #: What the `rclone rc` *client* reports when the daemon is unreachable. The
 #: server never emits it, so it is unambiguous shorthand for "no daemon".
@@ -133,7 +140,12 @@ def _latin1(value: Any) -> str:
     return str(value)
 
 
-def _auth_header(ep: RcEndpoint) -> str:
+def basic_auth_header(ep: RcEndpoint) -> str:
+    """The ``Authorization`` header for ``ep``.
+
+    ``--rc-no-auth`` exempts nothing in v1.75.0 (all 101 commands report
+    ``NoAuth: false``), so credentials are attached unconditionally.
+    """
     token = base64.b64encode(f"{ep.user}:{ep.password}".encode()).decode("ascii")
     return f"Basic {token}"
 
@@ -405,7 +417,7 @@ class RcClient(QObject):
         request = QNetworkRequest(QUrl(f"{ep.base_url}/{path.lstrip('/')}"))
         request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader,
                           _JSON_CONTENT_TYPE)
-        request.setRawHeader(b"Authorization", _auth_header(ep).encode("ascii"))
+        request.setRawHeader(b"Authorization", basic_auth_header(ep).encode("ascii"))
         # Belt and braces beside our own QTimer: this one fires when the socket
         # stalls mid-body, which a wall-clock timer alone would not catch early.
         request.setTransferTimeout(int(RC_TIMEOUT_S * 1000))
@@ -560,7 +572,7 @@ def call_blocking(ep: RcEndpoint, path: str, params: dict | None = None,
     headers = {
         "Content-Type": _JSON_CONTENT_TYPE,
         "Content-Length": str(len(payload)),
-        "Authorization": _auth_header(ep),
+        "Authorization": basic_auth_header(ep),
     }
     conn = http.client.HTTPConnection(ep.host, ep.port, timeout=timeout_s)
     try:

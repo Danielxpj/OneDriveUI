@@ -31,12 +31,11 @@ import logging
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QWidget
 
 from onedriveui.errors import OneDriveUIError
 from onedriveui.strings import DIALOG, SETTINGS
-from onedriveui.ui.theme import SPACING
-from onedriveui.ui.widgets.containers import SectionHeading, SettingsCard
+from onedriveui.ui.pages.base import SettingsPage
 from onedriveui.ui.widgets.controls import ButtonVariant, FluentButton
 
 log = logging.getLogger(__name__)
@@ -44,7 +43,7 @@ log = logging.getLogger(__name__)
 __all__ = ["AccountPage"]
 
 
-class AccountPage(QWidget):
+class AccountPage(SettingsPage):
     """Identity, storage, folder choice, unlink.
 
     Args:
@@ -58,24 +57,17 @@ class AccountPage(QWidget):
         unlinked: The account id, after a confirmed unlink.
     """
 
+    HEADING = SETTINGS.NAV_ACCOUNT
+
     unlinked = Signal(str)
 
     def __init__(self, account: Any, *, config: Any = None,
                  supervisor: Any = None, services: Any = None,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.account = account
-        self._config = config
-        self._supervisor = supervisor
-        self._services = dict(services or {})
-        self._cards: dict[str, QWidget] = {}
+        super().__init__(account, config=config, supervisor=supervisor,
+                         services=services, parent=parent)
 
-        column = QVBoxLayout(self)
-        column.setContentsMargins(SPACING["l"], SPACING["l"],
-                                  SPACING["l"], SPACING["l"])
-        column.setSpacing(SPACING["m"])
-
-        column.addWidget(SectionHeading(SETTINGS.NAV_ACCOUNT, self))
+        column = self._column
         column.addWidget(self._identity())
         column.addWidget(self._choose_folders())
         column.addWidget(self._unlink())
@@ -95,31 +87,23 @@ class AccountPage(QWidget):
         like a real name.
         """
         name = self.account.display_name or self.account.remote
-        card = SettingsCard(name, self,
-                            description=self.account.email or self.account.fs,
-                            action_icon=False)
-        self._cards["identity"] = card
-        return card
+        return self._add_card("identity", name,
+                              description=self.account.email or self.account.fs)
 
     def _choose_folders(self) -> QWidget:
         button = FluentButton(SETTINGS.CHOOSE_FOLDERS, self,
                               variant=ButtonVariant.STANDARD)
         button.clicked.connect(self._on_choose_folders)
-        card = SettingsCard(SETTINGS.CHOOSE_FOLDERS, self,
-                            description=DIALOG.CHOOSE_FOLDERS_WARN,
-                            content=button, action_icon=False)
-        self._cards["choose_folders"] = card
-        return card
+        return self._add_card("choose_folders", SETTINGS.CHOOSE_FOLDERS,
+                              description=DIALOG.CHOOSE_FOLDERS_WARN,
+                              content=button)
 
     def _unlink(self) -> QWidget:
         button = FluentButton(SETTINGS.UNLINK, self,
                               variant=ButtonVariant.STANDARD)
         button.clicked.connect(self._on_unlink)
-        card = SettingsCard(SETTINGS.UNLINK, self,
-                            description=DIALOG.UNLINK_BODY,
-                            content=button, action_icon=False)
-        self._cards["unlink"] = card
-        return card
+        return self._add_card("unlink", SETTINGS.UNLINK,
+                              description=DIALOG.UNLINK_BODY, content=button)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Actions
@@ -258,6 +242,3 @@ class AccountPage(QWidget):
         if accounts is not None:
             accounts.unlink(self.account)
         self.unlinked.emit(self.account.id)
-
-    def card(self, key: str) -> QWidget | None:
-        return self._cards.get(key)

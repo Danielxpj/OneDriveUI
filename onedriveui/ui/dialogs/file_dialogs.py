@@ -61,6 +61,8 @@ class FreeUpSpaceDialog(BaseDialog):
     be freed by pressing this.
     """
 
+    APPROVES_ON = DialogResult.PRIMARY
+
     def __init__(self, size_bytes: int = 0,
                  parent: QWidget | None = None) -> None:
         super().__init__(DialogSpec(
@@ -71,9 +73,6 @@ class FreeUpSpaceDialog(BaseDialog):
             remember=DialogKey.FOD_FREE_UP_SPACE,
         ), parent)
         self.size_bytes = size_bytes
-
-    def approved(self) -> bool:
-        return self.result_choice is DialogResult.PRIMARY
 
 
 class DownloadAllDialog(BaseDialog):
@@ -88,6 +87,8 @@ class DownloadAllDialog(BaseDialog):
     the only thing that makes that obvious before it starts.
     """
 
+    APPROVES_ON = DialogResult.PRIMARY
+
     def __init__(self, size_bytes: int = 0,
                  parent: QWidget | None = None) -> None:
         super().__init__(DialogSpec(
@@ -98,9 +99,6 @@ class DownloadAllDialog(BaseDialog):
             remember=DialogKey.FOD_DOWNLOAD_ALL,
         ), parent)
         self.size_bytes = size_bytes
-
-    def approved(self) -> bool:
-        return self.result_choice is DialogResult.PRIMARY
 
 
 class ShareDialog(BaseDialog):
@@ -196,7 +194,7 @@ class VersionHistoryDialog(BaseDialog):
         self.set_content(holder)
 
     def wants_web(self) -> bool:
-        return self.result_choice is DialogResult.PRIMARY
+        return self.chose_primary()
 
 
 class ConflictDialog(BaseDialog):
@@ -259,7 +257,7 @@ class RecycleBinDialog(BaseDialog):
         self.set_content(holder)
 
     def wants_web(self) -> bool:
-        return self.result_choice is DialogResult.PRIMARY
+        return self.chose_primary()
 
 
 def _open_web_label() -> str:

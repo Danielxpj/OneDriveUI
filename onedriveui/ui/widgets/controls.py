@@ -59,8 +59,8 @@ def lerp_color(a: QColor, b: QColor, t: float) -> QColor:
 
 def glyph_pixmap(key: str,
                  size: int,
-                 colour: str | None,
-                 dpr: float) -> QPixmap:
+                 colour: str | None = None,
+                 dpr: float = 1.0) -> QPixmap:
     """One glyph from the frozen registry, rendered for a `dpr` surface.
 
     `QIcon.pixmap(QSize)` alone hands back a device-pixel-ratio-1 pixmap, which

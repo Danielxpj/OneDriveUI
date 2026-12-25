@@ -137,6 +137,10 @@ class BaseDialog(ContentDialog):
         parent: Qt parent.
     """
 
+    #: The answer that counts as consent. None approves nothing, so a dialog
+    #: that forgets to declare one fails safe.
+    APPROVES_ON: DialogResult | None = None
+
     def __init__(self, spec: DialogSpec, parent: QWidget | None = None) -> None:
         super().__init__(parent, title=spec.title, body=spec.body)
         self.spec = spec
@@ -202,6 +206,11 @@ class BaseDialog(ContentDialog):
     # ── convenience ─────────────────────────────────────────────────────────
     def chose_primary(self) -> bool:
         return self.result_choice is DialogResult.PRIMARY
+
+    def approved(self) -> bool:
+        """True only when the user explicitly gave the :attr:`APPROVES_ON` answer."""
+        return (self.APPROVES_ON is not None
+                and self.result_choice is self.APPROVES_ON)
 
     def remember_box(self) -> QCheckBox | None:
         return self._remember_box

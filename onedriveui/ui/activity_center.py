@@ -74,7 +74,7 @@ from onedriveui.ui import fonts, icons, motion, qss, theme
 from onedriveui.ui.activity_model import ActivityModel
 from onedriveui.ui.theme import METRICS, OBJ, PROP, SPACING
 from onedriveui.ui.widgets.chrome import StatusGlyph
-from onedriveui.ui.widgets.containers import InfoBar, InfoBarSeverity
+from onedriveui.ui.widgets.containers import InfoBar, InfoBarSeverity, ramp_label
 from onedriveui.ui.widgets.controls import ButtonVariant, FluentButton, icon_button
 from onedriveui.ui.widgets.indicators import (
     Avatar, FluentProgressBar, ProgressTone, StorageBar,
@@ -336,23 +336,6 @@ def _wrapping_policy() -> QSizePolicy:
     return policy
 
 
-def _label(text: str, parent: QWidget, *, role: str,
-           secondary: bool = False) -> QLabel:
-    """A ramp-styled label with an exact line box.
-
-    The role rides a dynamic property so the sheet supplies size and weight; a
-    per-widget `setFont()` is recorded by `QStyleSheetStyle` as a custom font and
-    survives every repolish, which is how a label ends up ignoring a theme change.
-    """
-    out = QLabel(text, parent)
-    qss.set_property(out, PROP.TYPE, role)
-    if secondary:
-        qss.set_property(out, PROP.ROLE, "secondary")
-    out.setFixedHeight(fonts.line_height(role))
-    out.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-    return out
-
-
 # ═════════════════════════════════════════════════════════════════════════════
 # ActivityCenter
 # ═════════════════════════════════════════════════════════════════════════════
@@ -496,8 +479,8 @@ class ActivityCenter(QWidget):
         column = QVBoxLayout(text)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(SPACING["xxs"])
-        self._name = _label("", text, role=_ROLE_STRONG)
-        self._email = _label("", text, role=_ROLE_CAPTION, secondary=True)
+        self._name = ramp_label("", text, role=_ROLE_STRONG)
+        self._email = ramp_label("", text, role=_ROLE_CAPTION, secondary=True)
         column.addWidget(self._name)
         column.addWidget(self._email)
         row.addWidget(text, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -548,7 +531,7 @@ class ActivityCenter(QWidget):
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(SPACING["xxs"])
-        self._headline = _label("", strip, role=_ROLE_BODY)
+        self._headline = ramp_label("", strip, role=_ROLE_BODY)
         self._subtext = QLabel("", strip)
         qss.set_property(self._subtext, PROP.TYPE, _ROLE_CAPTION)
         qss.set_property(self._subtext, PROP.ROLE, "secondary")
@@ -579,7 +562,7 @@ class ActivityCenter(QWidget):
         line = QHBoxLayout()
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(SPACING["s"])
-        self._storage_text = _label("", block, role=_ROLE_CAPTION, secondary=True)
+        self._storage_text = ramp_label("", block, role=_ROLE_CAPTION, secondary=True)
         line.addWidget(self._storage_text, 1)
         self._storage_link = FluentButton(
             ACTION_LABEL[RecoveryAction.GET_MORE_STORAGE], block,

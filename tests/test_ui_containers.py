@@ -55,10 +55,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 GALLERY = REPO_ROOT / "scripts" / "gallery.py"
 DEVICE_PIXEL_RATIOS = (1.0, 1.25, 1.5, 2.0)
 
-#: The three modules WP-11b owns.
+#: The modules WP-11b owns.
 WP11B_MODULES = (
     REPO_ROOT / "onedriveui" / "ui" / "widgets" / "containers.py",
     REPO_ROOT / "onedriveui" / "ui" / "widgets" / "lists.py",
+    REPO_ROOT / "onedriveui" / "ui" / "widgets" / "folder_tree.py",
     REPO_ROOT / "onedriveui" / "ui" / "widgets" / "chrome.py",
 )
 
@@ -1085,7 +1086,7 @@ def test_wp11b_imports_only_wp00_and_the_widget_kit():
         "onedriveui.ui.motion", "onedriveui.ui.widgets",
         "onedriveui.ui.widgets.controls", "onedriveui.ui.widgets.indicators",
         "onedriveui.ui.widgets.containers", "onedriveui.ui.widgets.lists",
-        "onedriveui.ui.widgets.chrome",
+        "onedriveui.ui.widgets.chrome", "onedriveui.ui.widgets.folder_tree",
     }
     for path in WP11B_MODULES:
         for name in _imported_modules(path):

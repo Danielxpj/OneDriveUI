@@ -42,6 +42,8 @@ class QuitDialog(BaseDialog):
     control should not lose their sync to a reflex.
     """
 
+    APPROVES_ON = DialogResult.SECONDARY
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(DialogSpec(
             title=DIALOG.QUIT_TITLE,
@@ -49,9 +51,6 @@ class QuitDialog(BaseDialog):
             primary=DIALOG.CANCEL,
             secondary=DIALOG.CONTINUE,
         ), parent)
-
-    def approved(self) -> bool:
-        return self.result_choice is DialogResult.SECONDARY
 
 
 class ChooseFoldersDialog(BaseDialog):
@@ -75,6 +74,8 @@ class ChooseFoldersDialog(BaseDialog):
     Checking that folder brings everything inside it back; leaving it alone
     keeps the inner exclusions exactly as they were.
     """
+
+    APPROVES_ON = DialogResult.PRIMARY
 
     def __init__(self, *, preview: Any = None,
                  parent: QWidget | None = None) -> None:
@@ -138,7 +139,7 @@ class ChooseFoldersDialog(BaseDialog):
         self._status.setText(DIALOG.CHOOSE_FOLDERS_FAILED)
 
     def approved(self) -> bool:
-        return self._loaded and self.result_choice is DialogResult.PRIMARY
+        return self._loaded and super().approved()
 
 
 class VaultDialog(BaseDialog):
@@ -155,6 +156,8 @@ class VaultDialog(BaseDialog):
     has already made the decision on a false premise.
     """
 
+    APPROVES_ON = DialogResult.PRIMARY
+
     def __init__(self, *, locked: bool = True,
                  parent: QWidget | None = None) -> None:
         super().__init__(DialogSpec(
@@ -164,9 +167,6 @@ class VaultDialog(BaseDialog):
             secondary=DIALOG.CANCEL,
         ), parent)
         self.locked = locked
-
-    def approved(self) -> bool:
-        return self.result_choice is DialogResult.PRIMARY
 
 
 class DiskUsageNoteDialog(BaseDialog):

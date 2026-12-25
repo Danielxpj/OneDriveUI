@@ -47,7 +47,7 @@ from PySide6.QtCore import QObject, Signal
 from onedriveui.bus import BUS
 from onedriveui.constants import HYDRATE_BLOCK_BYTES, MAX_CONCURRENT_PINS
 from onedriveui.data import repo_files
-from onedriveui.errors import DaemonUnavailable, RcError, SafetyRefusal
+from onedriveui.errors import SafetyRefusal
 from onedriveui.models import (
     AccountInfo,
     FileState,
@@ -56,6 +56,7 @@ from onedriveui.models import (
     RcEndpoint,
 )
 from onedriveui.rc import vfs
+from onedriveui.rc.client import RC_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -218,7 +219,7 @@ class Pinner(QObject):
         try:
             info = vfs.disk_cache_info(endpoint)
             queue_names = {item.name for item in vfs.queue(endpoint)}
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.warning("could not read the VFS before freeing %s", rel_path,
                         exc_info=True)
             return 0
@@ -266,7 +267,7 @@ class Pinner(QObject):
         try:
             info = vfs.disk_cache_info(endpoint)
             queue_names = {item.name for item in vfs.queue(endpoint)}
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.warning("could not read the VFS before freeing everything",
                         exc_info=True)
             return 0
@@ -333,7 +334,7 @@ class Pinner(QObject):
             info = vfs.disk_cache_info(endpoint)
             data = vfs.data_path(info, rel_path)
             extents = vfs.local_extents(data)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             return (0, 0)
         local = sum(size for _pos, size in extents)
         try:

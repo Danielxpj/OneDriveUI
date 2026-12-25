@@ -49,7 +49,8 @@ from onedriveui.models import IssueSeverity
 from onedriveui.ui import fonts, icons, motion, qss, theme
 from onedriveui.ui.theme import METRICS, OBJ, PROP, RADII, SPACING
 from onedriveui.ui.widgets.controls import (
-    ButtonVariant, FluentButton, ThemeAware, icon_button, paint_focus_ring,
+    ButtonVariant, FluentButton, ThemeAware, glyph_pixmap, icon_button,
+    paint_focus_ring,
 )
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -210,32 +211,6 @@ def box_path(rect: QRectF,
     return path
 
 
-def glyph_pixmap(key: str,
-                 size: int,
-                 colour: str | None = None,
-                 dpr: float = 1.0) -> QPixmap:
-    """One glyph from the frozen registry, rendered for a `dpr` surface.
-
-    `QIcon.pixmap(QSize)` alone returns a device-pixel-ratio-1 pixmap, which
-    draws blurred on a 1.25x or 2x display. Passing the ratio makes Qt render
-    the SVG at device resolution and tag the result, so it lays out at `size`
-    logical px either way.
-
-    Args:
-        key: A key of `icons.GLYPHS`.
-        size: Logical size in px. Snapped to the nearest native glyph size by
-            `icons.icon()`; never scale a 24 px glyph to 16.
-        colour: An opaque `#RRGGBB` the caller resolved from `theme`. None uses
-            the theme's primary text colour.
-        dpr: The target surface's `devicePixelRatioF()`.
-
-    Returns:
-        A `QPixmap` tagged with `dpr`.
-    """
-    icon = icons.icon(key, size, color=colour)
-    return icon.pixmap(QSize(size, size), float(dpr))
-
-
 def drop_shadow(widget: QWidget,
                 name: str = "flyout",
                 *,
@@ -293,11 +268,11 @@ def shadow_margins(name: str = "flyout") -> QMargins:
     return QMargins(blur, blur, blur, blur + dy)
 
 
-def _label(text: str,
-           parent: QWidget,
-           *,
-           role: str,
-           secondary: bool = False) -> QLabel:
+def ramp_label(text: str,
+               parent: QWidget,
+               *,
+               role: str,
+               secondary: bool = False) -> QLabel:
     """A ramp-styled label with an exact line box.
 
     The type role rides a dynamic property so the sheet supplies the size and
@@ -505,9 +480,9 @@ class SettingsCard(ThemeAware, QFrame):
         text_column = QVBoxLayout(text)
         text_column.setContentsMargins(0, 0, 0, 0)
         text_column.setSpacing(0)
-        self._title = _label(title, text, role=_ROLE_TITLE)
-        self._description = _label(description, text, role=_ROLE_CAPTION,
-                                   secondary=True)
+        self._title = ramp_label(title, text, role=_ROLE_TITLE)
+        self._description = ramp_label(description, text, role=_ROLE_CAPTION,
+                                       secondary=True)
         self._description.setVisible(bool(description))
         text_column.addWidget(self._title)
         text_column.addWidget(self._description)
@@ -1259,7 +1234,7 @@ class InfoBar(ThemeAware, QFrame):
         text_column = QVBoxLayout(text)
         text_column.setContentsMargins(0, 0, 0, 0)
         text_column.setSpacing(SPACING["xxs"])
-        self._title = _label(title, text, role=_ROLE_STRONG)
+        self._title = ramp_label(title, text, role=_ROLE_STRONG)
         self._title.setVisible(bool(title))
         self._message = QLabel(message, text)
         qss.set_property(self._message, PROP.TYPE, _ROLE_TITLE)
@@ -1430,7 +1405,7 @@ class ContentDialog(QDialog):
         column.setSpacing(SPACING["m"])
         self._column = column
 
-        self._title = _label(title, surface, role=_ROLE_SUBTITLE)
+        self._title = ramp_label(title, surface, role=_ROLE_SUBTITLE)
         self._title.setVisible(bool(title))
         column.addWidget(self._title)
 
@@ -1638,4 +1613,5 @@ __all__ = [
     "SectionHeading", "SettingsCard", "SettingsExpander", "InfoBar",
     "ContentDialog",
     "box_path", "glyph_pixmap", "drop_shadow", "shadow_margins", "card_group",
+    "ramp_label",
 ]

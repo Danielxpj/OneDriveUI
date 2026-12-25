@@ -51,6 +51,7 @@ from onedriveui.models import (
     Facts,
     MountHealth,
     NetworkState,
+    PAUSED_STATES,
     PauseReason,
     SEVERE_STATES,
     SyncState,
@@ -723,10 +724,8 @@ def transition_effects(old: SyncState, new: SyncState, facts: Facts) -> list[str
             effects += [EFFECT.TOAST_MOUNT_RESTORED]
 
     # Leaving a pause releases the deferred queue, whatever we are going to.
-    if old in (SyncState.PAUSED_MANUAL, SyncState.PAUSED_METERED,
-               SyncState.PAUSED_BATTERY, SyncState.PAUSED_QUOTA):
-        if new not in (SyncState.PAUSED_MANUAL, SyncState.PAUSED_METERED,
-                       SyncState.PAUSED_BATTERY, SyncState.PAUSED_QUOTA):
+    if old in PAUSED_STATES:
+        if new not in PAUSED_STATES:
             effects.append(EFFECT.PAUSE_RELEASE)
 
     if old in (SyncState.AUTH_REQUIRED, SyncState.ACCOUNT_BLOCKED):

@@ -37,8 +37,10 @@ import sqlite3
 from typing import Any, Final, Iterable, Sequence
 
 from onedriveui.constants import ACTIVITY_UI_ROWS, DECISION_EXPIRY_DAYS
-from onedriveui.data import db
-from onedriveui.data.writer import WRITER, DbWriter
+from onedriveui.data._repo import enum_or as _enum
+from onedriveui.data._repo import ro_or_default as _ro
+from onedriveui.data._repo import writer_or_default as _w
+from onedriveui.data.writer import DbWriter
 from onedriveui.models import (
     ActivityEvent, ActivityState, ActivityVerb, ConflictInfo, Decision,
     DecisionKind, IssueCode, IssueSeverity, RecoveryAction, RunKind, RunRecord,
@@ -74,16 +76,6 @@ LATCH_NAMES: Final[tuple[str, ...]] = (
 # Plumbing
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _w(writer: DbWriter | None) -> DbWriter:
-    """The writer to submit to. Explicit beats the singleton, for tests."""
-    return writer if writer is not None else WRITER
-
-
-def _ro(conn: sqlite3.Connection | None) -> sqlite3.Connection:
-    """This thread's read-only connection, unless one was supplied."""
-    return conn if conn is not None else db.open_ro()
-
-
 def _bool(value: Any) -> bool:
     """SQLite has no boolean type; 0/1 come back as ints."""
     return bool(value)
@@ -114,20 +106,6 @@ def _plus_days(iso: str, days: int) -> str:
         base = base.replace(tzinfo=_dt.UTC)
     moved = (base + _dt.timedelta(days=int(days))).astimezone(_dt.UTC)
     return moved.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _enum(cls: type, value: Any, fallback: Any) -> Any:
-    """Coerce a stored string back to its enum, defaulting on an unknown one.
-
-    A row written by a newer version must not crash an older one; an unknown
-    verb rendering as ``MODIFIED`` is a cosmetic loss, a traceback is not.
-    """
-    if value is None:
-        return fallback
-    try:
-        return cls(value)
-    except ValueError:
-        return fallback
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -41,9 +41,9 @@ from PySide6.QtCore import QObject, Signal
 from onedriveui.bus import BUS
 from onedriveui.constants import IPC_BUDGET_MS
 from onedriveui.data import repo_files, repo_sync
-from onedriveui.errors import DaemonUnavailable, RcError
 from onedriveui.models import AccountInfo, FileState, FileStatus
 from onedriveui.rc import vfs
+from onedriveui.rc.client import RC_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -249,7 +249,7 @@ class FileStateService(QObject):
             return 0
         try:
             info = vfs.disk_cache_info(endpoint)
-        except (RcError, DaemonUnavailable, OSError):
+        except RC_FAILURES:
             log.warning("could not reach the VFS to rebuild the cache index",
                         exc_info=True)
             return 0

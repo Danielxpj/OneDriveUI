@@ -15,27 +15,60 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 1. **Las 24 h de estrés de M6**, sin pérdida de datos, y cada invariante con su test.
 2. **Tests desactualizados.** La suite no se ha ejecutado con los últimos cambios. Hay tests que
    describen un comportamiento que ya no existe: `tests/test_selective.py` todavía exige el
-   `--resync` de bisync, que se borró, y que sin él "Elegir carpetas" se niegue a guardar.
+   `--resync` de bisync, que se borró, y que sin él "Elegir carpetas" se niegue a guardar;
+   `tests/test_ui_settings.py` espera cuatro secciones en Configuración y hay cinco.
 3. **"Elegir carpetas" está sin probar contra un montaje real**, y sin tests propios para lo nuevo:
    Guardar desactivado hasta que llega el listado, las exclusiones anidadas que el diálogo no
    muestra, y el reinicio del montaje que espera a que terminen las subidas.
 4. **Tests del cableado de `build_engine()`.** Casi todos los fallos graves han salido de ahí:
    servicios construidos sin conectar, o conectados a nada, que ningún test de unidad puede ver.
 5. **No hay CI.** Nada ejecuta la suite salvo quien se acuerde de hacerlo.
-6. **Partir `app.py`.** Pasa de 1.400 líneas y mezcla la raíz de composición, el ciclo de vida de la
-   aplicación y el asistente.
-7. **Un recorrido manual en la sesión gráfica real**: bandeja, Centro de actividad, pausa,
+6. **Un recorrido manual en la sesión gráfica real**: bandeja, Centro de actividad, pausa,
    recuperación tras `SIGKILL`, configuración, diálogos, compartir y papelera.
-8. **Fijar, liberar espacio y descargar todo** de extremo a extremo con la cuenta real.
-9. **La extensión en un Nautilus real**: `onedriveui --install-extension`, luego `nautilus -q`, y
+7. **Fijar, liberar espacio y descargar todo** de extremo a extremo con la cuenta real.
+8. **La extensión en un Nautilus real**: `onedriveui --install-extension`, luego `nautilus -q`, y
    comprobar emblemas, columna Estado y menú contextual con `NAUTILUS_PYTHON_DEBUG=misc`. El tema del
    usuario es breeze-dark, que no conoce `emblem-onedriveui-*`, así que depende del respaldo hicolor.
-10. **"Dejar de sincronizar este elemento" no sirve para un fichero suelto.** `exclude_rule()` termina
-    siempre la regla en `/`, que en rclone sólo casa con directorios. Además la exclusión queda
-    anotada, pero no llega al montaje hasta que se guarda "Elegir carpetas" o el montaje se reinicia.
-11. **`WEB_RESTORE` es una constante muerta.** Su sitio natural es el botón primario del diálogo de
+9. **"Dejar de sincronizar este elemento" no sirve para un fichero suelto.** `exclude_rule()` termina
+   siempre la regla en `/`, que en rclone sólo casa con directorios. Además la exclusión queda
+   anotada, pero no llega al montaje hasta que se guarda "Elegir carpetas" o el montaje se reinicia.
+10. **`WEB_RESTORE` es una constante muerta.** Su sitio natural es el botón primario del diálogo de
     borrado masivo ("Restore files"), que hoy cierra el diálogo y no lleva a ninguna parte. Decisión
     pendiente: cablearlo (restaurar primero desde nuestra papelera, la web como salida) o borrarla.
+11. **El reparto de `app.py`, `config.py`, `rc/vfs.py` y `widgets/lists.py` no se ha ejecutado.** Sólo se
+    ha comprobado leyendo el código. Lo primero que hay que probar es un arranque normal y un primer
+    inicio completo: asistente, inicio de sesión, cuenta guardada y motor en marcha.
+
+---
+
+## Fallos vistos al leer el código
+
+Ninguno está corregido ni reproducido con la aplicación en marcha. La causa de todos se ha confirmado
+leyendo el código.
+
+- **"Acerca de" no muestra la versión de rclone.** `AboutPage._rclone_version()` llama a
+  `ops.core_version()` sin el argumento obligatorio `ep`, y el `except` se traga el error.
+- **"No volver a mostrar" no sirve de nada.** La respuesta se guarda, pero nadie llama a
+  `was_dismissed()` antes de abrir el diálogo.
+- **Hay opciones de rclone que no avisan de que hace falta reiniciar.** A `RESTART_REQUIRED_KEYS` le
+  faltan once claves de la página que también son argumentos del montaje: `attr_timeout_ms`,
+  `read_chunk_size_limit_mb`, `tpslimit`, `tpslimit_burst`, `retries`, `low_level_retries`,
+  `fast_fingerprint`, `file_perms`, `dir_perms`, `cache_dir` y `extra_args`.
+- **El tamaño de bloque de subida pide reiniciar aunque el valor no haya cambiado**, o no se haya podido
+  guardar en `config.json`: `RclonePage._write_backend()` no mira el resultado de `_write()`.
+- **El límite de ancho de banda reescribe `config.json` en cada paso del control**, porque usa
+  `valueChanged` y no `editingFinished`.
+- **Con varias cuentas, el Centro de actividad puede enseñar la cuota de otra.** `BUS.quota_updated` no
+  lleva el id de la cuenta y la ventana pinta la que llegue.
+- **Con varias cuentas, cada orden de Nautilus llega a todas.** `_wire_ipc()` conecta la señal una vez
+  por cuenta: pausar o reanudar afecta a todas, y una acción sobre un fichero deja un aviso "is outside"
+  por cada cuenta que no es la suya.
+- **La tarjeta "Manage backup" no hace nada.** Se puede pulsar, pero su clic no está conectado.
+- **El socket de Nautilus queda en disco al salir.** Nadie llama a `IpcServer.stop()`; el siguiente
+  arranque lo limpia.
+- **Textos que parecen copiados de otro sitio.** `StopBackupDialog`, que hoy no se abre desde ninguna
+  parte, usa el aviso de "Elegir carpetas"; el coste en "Elegir carpetas" usa el texto de liberar
+  espacio; y la tarjeta de diagnóstico de "Acerca de" se titula "Where are my files".
 
 ---
 

@@ -64,6 +64,7 @@ from onedriveui.models import (
     IssueSeverity,
     MountHealth,
     NetworkState,
+    PAUSED_STATES,
     PauseIntent,
     PauseReason,
     PowerState,
@@ -116,8 +117,7 @@ def interval_for(state: SyncState, facts: Facts) -> int:
     Returns:
         Milliseconds until the next tick.
     """
-    if state in (SyncState.PAUSED_MANUAL, SyncState.PAUSED_METERED,
-                 SyncState.PAUSED_BATTERY, SyncState.PAUSED_QUOTA):
+    if state in PAUSED_STATES:
         return TICK_PAUSED_MS
     if facts.transferring_count or facts.pin_jobs_active or facts.checks_active:
         return TICK_ACTIVE_MS

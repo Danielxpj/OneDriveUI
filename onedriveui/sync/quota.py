@@ -35,9 +35,10 @@ from PySide6.QtCore import QObject, Signal
 
 from onedriveui.bus import BUS
 from onedriveui.constants import QUOTA_TTL_S
-from onedriveui.errors import DaemonUnavailable, RcError, is_auth_failure
+from onedriveui.errors import is_auth_failure
 from onedriveui.models import AccountInfo, QuotaInfo, TokenHealth
 from onedriveui.rc import auth, ops
+from onedriveui.rc.client import RC_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +167,7 @@ class QuotaService(QObject):
 
         try:
             quota = ops.about(self.account.fs, ep=endpoint)
-        except (RcError, DaemonUnavailable, OSError) as exc:
+        except RC_FAILURES as exc:
             self._note_failure(exc)
             return self.current()
 

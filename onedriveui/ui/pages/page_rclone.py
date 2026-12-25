@@ -37,7 +37,6 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QLabel,
@@ -48,19 +47,17 @@ from PySide6.QtWidgets import (
 )
 
 from onedriveui.strings import SETTINGS
+from onedriveui.ui.pages.base import RESTART_REQUIRED_KEYS, SettingsPage
 from onedriveui.ui.theme import SPACING
 from onedriveui.ui.widgets.containers import (
     InfoBar,
     InfoBarSeverity,
-    SectionHeading,
-    SettingsCard,
     SettingsExpander,
 )
 from onedriveui.ui.widgets.controls import (
     ButtonVariant,
     FluentButton,
     FluentLineEdit,
-    ToggleSwitch,
 )
 
 log = logging.getLogger(__name__)
@@ -124,7 +121,7 @@ FILE_TEXTS: tuple[tuple[str, str], ...] = (
 )
 
 
-class RclonePage(QWidget):
+class RclonePage(SettingsPage):
     """Every rclone mount parameter, and the command line they produce.
 
     Args:
@@ -141,26 +138,16 @@ class RclonePage(QWidget):
         changed: `(dotted key)` — emitted after every successful write.
     """
 
-    changed = Signal(str)
+    HEADING = SETTINGS.NAV_RCLONE
 
     def __init__(self, account: Any, *, config: Any = None,
                  supervisor: Any = None, services: Any = None,
                  parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.account = account
-        self._config = config
-        self._supervisor = supervisor
-        self._services = dict(services or {})
-        self._cards: dict[str, QWidget] = {}
+        super().__init__(account, config=config, supervisor=supervisor,
+                         services=services, parent=parent)
         self._dirty: set[str] = set()
 
-        column = QVBoxLayout(self)
-        column.setContentsMargins(SPACING["l"], SPACING["l"],
-                                  SPACING["l"], SPACING["l"])
-        column.setSpacing(SPACING["m"])
-
-        column.addWidget(SectionHeading(SETTINGS.NAV_RCLONE, self))
-
+        column = self._column
         self._notice = InfoBar("", SETTINGS.RC_INTRO, self,
                                severity=InfoBarSeverity.INFORMATIONAL,
                                closable=False)
@@ -200,11 +187,9 @@ class RclonePage(QWidget):
                                      "/usr/bin/rclone") or ""))
         field.editingFinished.connect(
             lambda: self._write("advanced.rclone_path", field.text().strip()))
-        card = SettingsCard(SETTINGS.RC_ENGINE, self,
-                            description=SETTINGS.RC_ENGINE_DESC,
-                            content=field, action_icon=False)
-        self._cards["binary"] = card
-        return card
+        return self._add_card("binary", SETTINGS.RC_ENGINE,
+                              description=SETTINGS.RC_ENGINE_DESC,
+                              content=field)
 
     def _group(self, title: str, description: str, key: str,
                rows: tuple[tuple[str, str, int, int], ...],
@@ -272,11 +257,9 @@ class RclonePage(QWidget):
         self._backend_note.hide()
         inner.addWidget(self._backend_note)
 
-        card = SettingsCard(SETTINGS.RC_BACKEND, self,
-                            description=SETTINGS.RC_BACKEND_DESC,
-                            content=holder, action_icon=False)
-        self._cards["backend"] = card
-        return card
+        return self._add_card("backend", SETTINGS.RC_BACKEND,
+                              description=SETTINGS.RC_BACKEND_DESC,
+                              content=holder)
 
     def _write_backend(self) -> None:
         """Store the chunk size and push it into `rclone.conf`.
@@ -323,11 +306,9 @@ class RclonePage(QWidget):
         self._extra_error.hide()
         inner.addWidget(self._extra_error)
 
-        card = SettingsCard(SETTINGS.RC_EXTRA, self,
-                            description=SETTINGS.RC_EXTRA_DESC,
-                            content=holder, action_icon=False)
-        self._cards["extra_args"] = card
-        return card
+        return self._add_card("extra_args", SETTINGS.RC_EXTRA,
+                              description=SETTINGS.RC_EXTRA_DESC,
+                              content=holder)
 
     def _log_card(self) -> QWidget:
         """A live tail of the engine log.
@@ -371,11 +352,8 @@ class RclonePage(QWidget):
         # exactly this case; `_append_log` catches the race for the rest.
         BUS.log_line.connect(self._append_log)
 
-        card = SettingsCard(SETTINGS.RC_LOG, self,
-                            description=SETTINGS.RC_LOG_DESC,
-                            content=holder, action_icon=False)
-        self._cards["log"] = card
-        return card
+        return self._add_card("log", SETTINGS.RC_LOG,
+                              description=SETTINGS.RC_LOG_DESC, content=holder)
 
     def _append_log(self, line: str) -> None:
         """One line, live. `setMaximumBlockCount` caps the widget's own memory."""
@@ -408,11 +386,9 @@ class RclonePage(QWidget):
         self._command = QPlainTextEdit(self)
         self._command.setReadOnly(True)
         self._command.setFixedHeight(120)
-        card = SettingsCard(SETTINGS.RC_COMMAND, self,
-                            description=SETTINGS.RC_COMMAND_DESC,
-                            content=self._command, action_icon=False)
-        self._cards["command"] = card
-        return card
+        return self._add_card("command", SETTINGS.RC_COMMAND,
+                              description=SETTINGS.RC_COMMAND_DESC,
+                              content=self._command)
 
     def _apply_card(self) -> QWidget:
         """The restart, offered only once something needs it."""
@@ -420,10 +396,9 @@ class RclonePage(QWidget):
                                    variant=ButtonVariant.ACCENT)
         self._apply.clicked.connect(self._restart_mount)
         self._apply.setEnabled(False)
-        card = SettingsCard(SETTINGS.RC_PENDING, self,
-                            content=self._apply, action_icon=False)
+        card = self._add_card("apply", SETTINGS.RC_PENDING,
+                              content=self._apply)
         card.hide()
-        self._cards["apply"] = card
         return card
 
     # ═════════════════════════════════════════════════════════════════════════
@@ -460,69 +435,30 @@ class RclonePage(QWidget):
             lambda k=dotted, f=field: self._write(k, f.text().strip()))
         return field
 
-    def _switch(self, dotted: str) -> ToggleSwitch:
-        switch = ToggleSwitch(self)
-        switch.setChecked(bool(self._read(dotted, False)))
-        switch.toggled.connect(lambda on, k=dotted: self._write(k, on))
-        return switch
-
     def _mark(self, label: str, dotted: str) -> str:
         """Append the restart marker to a label whose key needs one."""
-        from onedriveui.ui.settings_window import RESTART_REQUIRED_KEYS
-
         return f"{label} *" if dotted in RESTART_REQUIRED_KEYS else label
-
-    def _labelled(self, text: str, control: QWidget) -> QWidget:
-        holder = QWidget(self)
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(SPACING["xs"])
-        column.addWidget(QLabel(text, holder))
-        column.addWidget(control)
-        return holder
 
     # ═════════════════════════════════════════════════════════════════════════
     # Reading and writing
     # ═════════════════════════════════════════════════════════════════════════
 
-    def _read(self, dotted: str, default: Any) -> Any:
-        if self._config is None:
-            return default
-        return self._config.get(dotted, default,
-                                account_id=getattr(self.account, "id", None))
-
-    def _write(self, dotted: str, value: Any) -> None:
-        """Write one key against **this** account, then re-render the command.
-
-        Scoped by `account_id`: `Config.get`/`set` otherwise resolve every
-        account key against the *active* account, so a Settings window opened on
-        the second account silently edited the first one's mount.
-        """
-        if self._config is None:
-            return
-        from onedriveui import config as config_module
-        from onedriveui.bus import BUS
-        from onedriveui.ui.settings_window import RESTART_REQUIRED_KEYS
-
-        account_id = getattr(self.account, "id", None)
+    def _set_value(self, key: str, value: Any) -> bool:
         try:
-            if not self._config.set(dotted, value, account_id=account_id):
-                return
+            return super()._set_value(key, value)
         except Exception:  # noqa: BLE001 - a rejected value is not a crash
-            log.warning("could not set %s", dotted, exc_info=True)
-            return
-        try:
-            config_module.save(self._config)
-        except Exception:  # noqa: BLE001 - a failed save must not lose the window
-            log.error("could not save %s", dotted, exc_info=True)
-            return
+            log.warning("could not set %s", key, exc_info=True)
+            return False
 
-        BUS.config_changed.emit(dotted)
-        self.changed.emit(dotted)
-        if dotted in RESTART_REQUIRED_KEYS:
-            self._dirty.add(dotted)
+    def _write(self, key: str, value: Any) -> bool:
+        """Write one key against **this** account, then re-render the command."""
+        if not super()._write(key, value):
+            return False
+        if key in RESTART_REQUIRED_KEYS:
+            self._dirty.add(key)
             self._show_pending()
         self._refresh_command()
+        return True
 
     def _wrap_focus_out(self, box: QPlainTextEdit) -> Callable[[Any], None]:
         """Validate and store `extra_args` when the box loses focus."""
@@ -613,10 +549,6 @@ class RclonePage(QWidget):
     # ═════════════════════════════════════════════════════════════════════════
     # Reads, for the settings window and for tests
     # ═════════════════════════════════════════════════════════════════════════
-
-    def card(self, key: str) -> QWidget | None:
-        """One card by key, for deep-link navigation and for tests."""
-        return self._cards.get(key)
 
     def pending_restart(self) -> frozenset[str]:
         """Which changed keys are waiting for the mount to restart."""

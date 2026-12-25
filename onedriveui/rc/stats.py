@@ -70,6 +70,8 @@ from onedriveui.models import (
     utcnow_iso,
 )
 from onedriveui.rc.client import call_blocking
+from onedriveui.rc.coerce import as_int as _int
+from onedriveui.rc.coerce import as_str as _str
 from onedriveui.rc.vfs import parse_disk_cache
 
 __all__ = [
@@ -113,13 +115,6 @@ _NON_EVENT_WHAT: Final[frozenset[str]] = frozenset({
 # Coercion — every field is optional, so nothing is ever indexed directly
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
 def _float(value: Any, default: float = 0.0) -> float:
     try:
         return float(value)
@@ -135,10 +130,6 @@ def _eta(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
-
-
-def _str(value: Any) -> str:
-    return "" if value is None else str(value)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

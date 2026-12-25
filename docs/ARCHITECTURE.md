@@ -791,8 +791,9 @@ App.shutdown(user_quit: bool):
 
 ## 8. Module manifest
 
-**77 Python modules + 1 SQL file.** The `WP` column is the owning work package from `BUILD_PLAN.md`; no file
-has two owners.
+**108 Python files, counting each package's `__init__.py`, plus the SQL.** The `WP` column is the owning
+work package from `BUILD_PLAN.md`; no file has two owners. A module split out of another keeps the WP of the
+file it came from.
 
 ### 8.1 Frozen contracts (WP-00) — written first, then read-only for everyone
 
@@ -814,11 +815,13 @@ has two owners.
 | Path | Responsibility | Public API | Depends on |
 |---|---|---|---|
 | `onedriveui/atomicio.py` | Crash-safe file primitives: tmp → fsync → `os.replace` → fsync dir; `.bak`; md5 sidecar; PID+starttime lock | `atomic_write_bytes/json/text()`, `backup_then_write()`, `md5_of_file()`, `pid_is_alive()`, `InstanceLock` | `paths` |
-| `onedriveui/config.py` | Typed config dataclasses, defaults, JSON round-trip, migration, atomic save, change signals, validation (rejects `transfers>4`, `chunk_size` not a multiple of 320 KiB, a sync root under another mount) | `AppConfig` + 14 section dataclasses, `load()`, `save()`, `validate()`, `account()`, `CONFIG_SCHEMA_VERSION` | `atomicio`, `paths`, `constants`, `bus` |
+| `onedriveui/config.py` | Loading and saving `config.json`: JSON round-trip, migration, atomic save, change signals, validation (rejects `transfers>4`, `chunk_size` not a multiple of 320 KiB, a sync root under another mount) | `AppConfig`, the sections re-exported from `config_schema`, `load()`, `save()`, `validate()`, `account()`, `CONFIG_SCHEMA_VERSION` | `config_schema`, `atomicio`, `paths`, `constants`, `bus` |
+| `onedriveui/config_schema.py` | The shape of `config.json` (§9): the section dataclasses with their defaults, and the tables of allowed values. Import the names from `config` | the section dataclasses, `default_device_name()`, `ACCOUNT_SECTIONS`, `SECTION_TYPES`, `CHOICES`, `VAULT_LOCK_MINUTES` | `constants` |
 | `onedriveui/units.py` | Every conversion and format in one place: KB(1000)↔KiB(1024), Windows-style human sizes, durations, ETA, relative times | `human_bytes()`, `human_rate()`, `kb_to_kib()`, `kib_to_kb()`, `parse_size()`, `human_duration()`, `eta_text()`, `relative_time()` | — |
 | `onedriveui/applog.py` | Rotating app log (5 MB × 5), a 500-line stderr ring buffer, redaction, and the diagnostics-bundle builder | `install()`, `get_logger()`, `RingBuffer`, `redact()`, `build_diagnostics_bundle()`, `REDACT_PATTERNS` | `paths`, `bus`, `atomicio` |
 | `onedriveui/data/db.py` | Connection factory + migration runner. WAL, `synchronous=NORMAL`, `busy_timeout=5000`, `foreign_keys=ON`. Refuses to open a DB under a fuse mount | `open_rw()`, `open_ro()`, `migrate()`, `integrity_check()`, `vacuum_and_prune()`, `SCHEMA_VERSION` | `schema.sql`, `paths`, `errors` |
 | `onedriveui/data/writer.py` | The one thread that writes to SQLite | `DbWriter(QThread)`: `submit(op, urgent=False)`, `submit_sync(op, timeout_ms)`, `flush()`, `stop()`; `WRITER` | `data.db`, `bus` |
+| `onedriveui/data/_repo.py` | Plumbing shared by the two repositories: which writer, which connection, stored string → enum | `writer_or_default()`, `ro_or_default()`, `enum_or()` | `data.writer`, `data.db` |
 | `onedriveui/data/repo_sync.py` | Repository for `activity`, `issues`, `runs`, `conflicts`, `decisions`, `latches` | `append_activity()`, `recent_activity()`, `raise_issue()`, `resolve_issue()`, `open_issues()`, `issue_counts()`, `start_run()`, `finish_run()`, `last_run()`, `add_conflict()`, `open_conflicts()`, `resolve_conflict()`, `create_decision()`, `pending_decisions()`, `answer_decision()`, `expire_decisions()`, `set_latch()`, `clear_latch()`, `latches()` | `data.writer`, `data.db`, `models` |
 | `onedriveui/data/repo_files.py` | Repository for `pins`, `cache_index`, `versions`, `trashbin`, `share_links`, `notifications`, `kv`, `folder_selection`, `kfm_folder`, `dialog_seen` | `set_pin()`, `pins()`, `unsatisfied_pins()`, `upsert_cache_rows()`, `prune_cache_generation()`, `file_state()`, `file_states()`, `add_version()`, `versions_for()`, `add_trash()`, `trash_items()`, `mark_restored()`, `record_link()`, `links_for()`, `revoke_link()`, `note_notification()`, `should_show()`, `kv_get()`, `kv_set()`, `selection()`, `set_selection()`, `dialog_seen()`, `mark_dialog_seen()` | `data.writer`, `data.db`, `models` |
 
@@ -826,7 +829,8 @@ has two owners.
 
 | Path | WP | Responsibility | Public API | Depends on |
 |---|---|---|---|---|
-| `onedriveui/rc/client.py` | 02 | Async rc client (`QNetworkAccessManager`, POST-only, basic auth, 4 s timeout, always `deleteLater`) + a blocking `http.client` twin for IOPool threads. Handles `_async`/`_group`/`_config`/`_filter`, the 4-key error envelope, `X-Rclone-Jobid` | `RcClient`, `RcCall`, `call_blocking()`, `JobWatcher`, `is_alive()` | `errors`, `bus`, `constants` |
+| `onedriveui/rc/client.py` | 02 | Async rc client (`QNetworkAccessManager`, POST-only, basic auth, 4 s timeout, always `deleteLater`) + a blocking `http.client` twin for IOPool threads. Handles `_async`/`_group`/`_config`/`_filter`, the 4-key error envelope, `X-Rclone-Jobid` | `RcClient`, `RcCall`, `call_blocking()`, `JobWatcher`, `is_alive()`, `basic_auth_header()`, `RC_FAILURES` | `errors`, `bus`, `constants` |
+| `onedriveui/rc/coerce.py` | 03 | Coerces the optional fields of an rc reply; absent or junk becomes the default, never an exception | `as_int()`, `as_str()` | — |
 | `onedriveui/rc/endpoints.py` | 02 | `RcEndpoint` records, port bind-probe over 17800–17899, credential generation, `endpoints.json` (0600) read/write | `RcEndpoint`, `pick_free_port()`, `generate_credentials()`, `load_endpoints()`, `save_endpoint()` | `paths`, `atomicio`, `constants` |
 | `onedriveui/rc/daemon.py` | 02 | Control-plane rcd lifecycle + ownership proof + `executeId` heartbeat | `RcdSupervisor`: `ensure_running()`, `endpoint()`, `health()`, `restart()`, `stop()`, `verify_ownership()`, `unit_text()`; signal `restarted` | `rc.client`, `rc.endpoints`, `platform.systemd` |
 | `onedriveui/rc/mountd.py` | 02 | Mount unit: build the argv (asserting I1), write/enable the template unit, I6 liveness, `fusermount3 -uz` recovery, restart ladder, `StatusText` fallback telemetry, mountpoint guard | `MountController`: `ensure_mounted()`, `health()`, `endpoint()`, `unmount()`, `restart()`, `build_argv()`, `unit_text()`, `status_text()`; `is_live()`, `rclone_mounts()` | `rc.guards`, `rc.endpoints`, `platform.systemd`, `config` |
@@ -836,7 +840,8 @@ has two owners.
 | `onedriveui/rc/ops.py` | 03 | Typed wrappers over `operations/*`, `core/version`, `core/bwlimit`, and the `fsinfo` capability probe. Normalises the two failure conventions (`stat`→`{item:null}` at 200; `list`→404) and the `Path`-relative-to-`fs` trap | `about()`, `list_dir()`, `stat()`, `publiclink()`, `mkdir()`, `purge()`, `rmdir()`, `deletefile()`, `movefile()`, `copyfile()`, `uploadfile()`, `size()`, `check()`, `hashsum()`, `capabilities()`, `Capabilities`, `core_version()`, `set_bwlimit()` | `rc.client`, `models`, `errors` |
 | `onedriveui/rc/jobs.py` | 03 | Async job registry: `_async` + stable `_group`, `job/status` polling, `job not found` disambiguation via `executeId`, `core/stats-delete` cleanup | `JobRegistry`: `start()`, `stop()`, `stop_group()`, `active()`, `invalidate_all()`; `group_for()` | `rc.client`, `rc.daemon`, `bus` |
 | `onedriveui/rc/stats.py` | 03 | Adaptive `core/stats` + `core/transferred` polling; normalises into `TransferInfo`/`ActivityEvent`; persists completed transfers immediately | `StatsPoller`: `start()`, `set_interval()`, `stop()`; `parse_stats()`, `drain_transferred()`, `reset_group()` | `rc.client`, `data.repo_sync`, `models` |
-| `onedriveui/rc/vfs.py` | 04 | **The Files-On-Demand ground truth.** Resolves `diskCache.path`/`pathMeta` from `vfs/stats` (I4), parses sidecar `Rs`, classifies state, `SEEK_DATA` extents, the guarded meta-then-data evict, orphan-tree detection | `DiskCacheInfo`, `disk_cache_info()`, `classify()`, `scan()`, `local_extents()`, `evict()`, `evict_tree()`, `queue()`, `force_upload_now()`, `defer_uploads()`, `orphaned_cache_trees()`, `refresh()`, `forget()`, `set_poll_interval()` | `rc.client`, `rc.guards`, `models` |
+| `onedriveui/rc/vfs.py` | 04 | **The Files-On-Demand ground truth.** Resolves `diskCache.path`/`pathMeta` from `vfs/stats` (I4), wraps the other `vfs/*` rc calls, and holds the guarded meta-then-data evict. Re-exports `vfs_cache` | `DiskCacheInfo`, `disk_cache_info()`, `evict()`, `evict_tree()`, `queue()`, `force_upload_now()`, `defer_uploads()`, `refresh()`, `forget()`, `set_poll_interval()` | `rc.vfs_cache`, `rc.client`, `rc.guards`, `models` |
+| `onedriveui/rc/vfs_cache.py` | 04 | The read-only half: parses sidecar `Rs`, classifies state, `SEEK_DATA` extents, orphan-tree detection. Never deletes, never calls the daemon | `classify()`, `scan()`, `entry_for()`, `read_sidecar()`, `local_extents()`, `orphaned_cache_trees()` | `models`, `errors` |
 | `onedriveui/rc/bisync.py` | 04 | Build the argv, launch as a transient unit, adopt a running run, inspect the workdir (`.lst`/`.lst-err`/`.lck`) | `BisyncRunner`: `start()`, `stop()`, `adopt()`, `is_running()`; `build_argv()`, `session_name()`, `workdir_state()`, `read_lock()`, `clear_lock()`, `seed_check_access()` | `rc.guards`, `rc.filters`, `platform.systemd`, `data.repo_sync` |
 | `onedriveui/rc/bisync_log.py` | 04 | Tail the run's JSON log file, parse the three record shapes, extract conflicts and stats, classify the terminal verdict from the log (never the exit code alone), suppress benign ERROR lines | `LogTailer(QThread)`, `parse_record()`, `classify_verdict()`, `CONFLICT_RE`, `WINNER_RE`, `MAXDELETE_RE`, `is_benign()`, `strip_rcd_prefix()` | `errors`, `models` |
 | `onedriveui/rc/filters.py` | 04 | Generate `filters.txt` from selections + excluded extensions + the mandatory safety excludes; atomic write; `.md5` sidecar; "did it change?" (which mandates a resync, I11) | `render()`, `write()`, `stored_md5()`, `current_md5()`, `needs_resync()`, `to_rc_filter()`, `preview()`, `MANDATORY_EXCLUDES` | `atomicio`, `paths`, `config` |
@@ -896,7 +901,8 @@ has two owners.
 | `onedriveui/ui/widgets/controls.py` | 11 | The Windows 11 `ToggleSwitch` (40×20 track, 12 px knob, 0→20 travel, 14 px hover, 17×14 press, 83 ms, KeySpline `0,0,0,1` — **not** the legacy Windows 10 44×20/10 px template), the four button variants, the line edit with its 2 px focused accent underline, the two-tone focus-ring proxy style | `ToggleSwitch`, `FluentButton`, `FluentLineEdit`, `FocusRingStyle`, `restyle()` |
 | `onedriveui/ui/widgets/indicators.py` | 11 | `ProgressRing` (4 px stroke; arc angles in 1/16°, 0 = 3 o'clock, sweep clockwise from 12 with start `90*16` and a **negative** span), `FluentProgressBar` (3 px fill over a **1 px** track — intentional), `StorageBar`, `Avatar`, status-badge painter | `ProgressRing`, `FluentProgressBar`, `StorageBar`, `Avatar`, `paint_status_badge()` |
 | `onedriveui/ui/widgets/containers.py` | 11 | `SettingsCard` (min-height 68, padding 16, 20 px icon + 20 px gap, 12 px description), `SettingsExpander` (header `16,16,4,16`; children `58,8,44,8`), `InfoBar`, `ContentDialog` with reserved shadow margin | `SettingsCard`, `SettingsExpander`, `SectionHeading`, `InfoBar`, `ContentDialog`, `drop_shadow()` |
-| `onedriveui/ui/widgets/lists.py` | 11 | The 56/48 px activity delegate; `sizeHint` returns **width 0** (returning `option.rect.width()` creates a feedback loop with the vertical scrollbar and a phantom horizontal one **[V]**); the tri-state folder tree with both-direction propagation and a re-entrancy guard | `ActivityDelegate`, `ActivityListView`, `FolderTree`, `TriStateItem` |
+| `onedriveui/ui/widgets/lists.py` | 11 | The 56/48 px activity delegate; `sizeHint` returns **width 0** (returning `option.rect.width()` creates a feedback loop with the vertical scrollbar and a phantom horizontal one **[V]**). Re-exports `folder_tree` | `ActivityDelegate`, `ActivityListView` |
+| `onedriveui/ui/widgets/folder_tree.py` | 11 | The tri-state folder tree with both-direction propagation and a re-entrancy guard | `FolderTree`, `TriStateItem`, `rel_path_of()` |
 | `onedriveui/ui/widgets/chrome.py` | 11 | `NavigationView` pane (320/48, 36 px items, 3×16 r2 indicator), `SearchBox`, `StatusGlyph` | `NavigationView`, `SearchBox`, `StatusGlyph` |
 | `onedriveui/ui/tray.py` | 12 | One SNI item per account; 10 named icons; the 125 ms spinner; two-line tooltip; a **label-only** DBusMenu rebuilt on state change, with the vault reflow quirk | `Tray`: `show()`, `set_state()`, `set_tooltip()`, `hide()`, `build_menu()`; signal `activated`; `ensure_tray_available()` |
 | `onedriveui/ui/activity_center.py` | 12 | The 360 px normal top-level window: header 64 (account name always visible), storage 56, banner, activity list, footer 48 | `ActivityCenter`: `open_()`, `refresh()`, `set_state()`, `set_banner()` |
@@ -904,6 +910,7 @@ has two owners.
 | `onedriveui/ui/notices.py` | 12 | The single place that turns a state/latch/event into the right toast and the right banner, honouring the Notifications settings, and routes every action button back onto the bus | `NoticeRouter`: `on_state_changed()`, `on_event()`, `banner_for()`, `handle_action()` |
 | `onedriveui/ui/filebrowser.py` | 12 | In-app virtualised tree over the mount with a real Status column and the same context actions as the Nautilus submenu | `FileBrowser`: `navigate()`, `search()`, `context_menu()`; `MountFsModel` |
 | `onedriveui/ui/settings_window.py` | 13 | 1024×720 decorated `QMainWindow`; the four verbatim nav items; immediate-apply; deep-link navigation from toasts | `SettingsWindow`: `open_page()`, `register_page()`; `NAV_ITEMS` |
+| `onedriveui/ui/pages/base.py` | 13 | What every Settings page shares: heading and column, account-scoped reads, immediate-apply writes, and the card, switch and labelled-control builders | `SettingsPage`, `RESTART_REQUIRED_KEYS` |
 | `onedriveui/ui/pages/page_sync.py` | 13 | "Sync and back up": Manage backup, camera/screenshot, autostart, battery/metered, and the Advanced expander (File collaboration, Bandwidth, Files On-Demand's two buttons, Excluded extensions) | `SyncPage`: `refresh()` |
 | `onedriveui/ui/pages/page_account.py` | 13 | "Account": identity, storage, Add an account, Unlink this PC, Choose folders, folder location, vault auto-lock | `AccountPage`: `refresh()` |
 | `onedriveui/ui/pages/page_notifications.py` | 13 | "Notifications": the five verbatim toggles (default ON) plus our sync-issues/conflicts additions and a test-notification button | `NotificationsPage`: `refresh()` |
@@ -920,7 +927,14 @@ has two owners.
 |---|---|---|
 | `onedriveui/ext/nautilus_onedriveui.py` | The Nautilus 4.1 extension. **stdlib + `gi` ONLY** — the loader dlopens the system `libpython3.14.so.1.0` and cannot see our venv **[V]**. `update_file_info` is **synchronous** off an in-memory cache (`Nautilus.OperationHandle` cannot be constructed from Python **[V]**), refreshed over the IPC socket, with live refresh via `FileInfo.invalidate_extension_info()` | `OneDriveUIExtension` implementing `InfoProvider`, `ColumnProvider`, `MenuProvider`, `PropertiesModelProvider` |
 | `onedriveui/ext/install.py` | Install/remove the extension, the hicolor status+emblem SVGs, `gtk4-update-icon-cache`, and the "restart Nautilus" prompt (it does not hot-reload **[V]**) | `install()`, `uninstall()`, `installed()`, `restart_nautilus()` |
-| `onedriveui/app.py` | Composition root. Startup order is load-bearing and asserted in tests | `build()`, `App`: `run()`, `shutdown()`; `STARTUP_ORDER`, `install_crash_handler()` |
+| `onedriveui/compose/build.py` | Makes one account's services, in order, and wires them together | `build_engine()` |
+| `onedriveui/compose/engine.py` | One account's services, up and down | `Engine`: `bring_up()`, `attach_live()`, `stop()`; `LIVE_POLLERS` |
+| `onedriveui/compose/first_run.py` | The setup wizard, sign-in, and the account it records | `run_first_run()` |
+| `onedriveui/compose/ipc_bridge.py` | The process-wide Nautilus server, and which account answers for a path | package-internal |
+| `onedriveui/compose/jobs.py` | What the Supervisor's scheduled jobs run | package-internal |
+| `onedriveui/compose/projections.py` | Config sections as the values the services take | package-internal |
+| `onedriveui/compose/service_manager.py` | `platform/systemd.py` as the object `rc` expects | `SystemdAdapter` |
+| `onedriveui/app.py` | Application lifetime and windows; the wiring of each account is `compose/`. Startup order is load-bearing and asserted in tests | `Application`: `start()`, `quit()`; `STARTUP_ORDER`, `install_crash_handler()`, `build_engine()` (re-exported) |
 | `onedriveui/__main__.py` | CLI: GUI by default, plus `--install-units`, `--uninstall`, `--reset`, `--diagnostics`, `--state`, `--minimized`, `--settings`, `--quit`, `--version` | `main()` |
 
 **Startup order (asserted):**
@@ -929,6 +943,40 @@ has two owners.
 `setQuitOnLastWindowClosed(False)` → fonts → single-instance → logging → config →
 DB open + migrate + integrity check → `DbWriter` → GLib pump → `ThemeWatcher` → `Notifier` →
 `IpcServer` → `RcdSupervisor` → `MountController` → `Supervisor` → `Tray` → wizard *or* main UI.
+
+### 8.8 Where shared code goes
+
+**Import direction.** `__main__` → `app` → `compose` → {`ui`, `sync`, `rc`, `data`, `platform`} → foundation
+(`config`, `paths`, `atomicio`, `units`, `applog`) → frozen contracts (`models`, `constants`, `errors`,
+`strings`, `bus`).
+
+- Nothing below `app` imports it at run time, and only `app` imports `compose`.
+- `rc` never imports `sync` or `ui`. The `data` repositories never import `bus`.
+- `ui/widgets` imports no engine package. `sync/reducer.py` imports only `models` and `strings` at module scope.
+
+**Who owns which helper.**
+
+| Helper | Owner |
+|---|---|
+| Sets of states, such as `PAUSED_STATES` | `models.py` |
+| Coercing rc reply fields | `rc/coerce.py` |
+| rc transport, the auth header, the "rc call failed" tuple `RC_FAILURES` | `rc/client.py` |
+| Reading the VFS cache / evicting files from it | `rc/vfs_cache.py` / `rc/vfs.py` only |
+| Repository plumbing | `data/_repo.py` |
+| Widget primitives | `ui/widgets/` |
+| Settings-page behaviour | `ui/pages/base.py` |
+| Dialog outcomes (`approved()`, `APPROVES_ON`) | `ui/dialogs/base.py` |
+| Wiring one account's engine | `compose/` |
+
+**When to share.**
+
+- Look for an existing helper first.
+- Share when at least three real uses have the same meaning *and* the same failure behaviour. A different
+  fallback, log level, signal or default is a reason to leave the copies. A helper with one user stays private.
+- A move keeps the old import path working by re-export. Never re-export a variable that gets rebound, such as
+  `_IPC` in `compose/ipc_bridge.py`: the importer keeps the first value it saw.
+- Commit moves and edits separately, so `git diff --color-moved` is enough to check a move. A bug found on the
+  way is reported, not fixed inside the move.
 
 ---
 
