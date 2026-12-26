@@ -124,6 +124,8 @@ class Pinner(QObject):
         submit: ``(callable) -> None`` putting work on an ``IOPool`` thread.
             ``None`` runs it inline, which is what tests want and what the
             headless ``--state`` mode can live with.
+        run: ``(work, done) -> None``: ``work`` on a worker, then ``done`` with its
+            result on this thread. ``None`` runs both inline.
         parent: Qt parent.
 
     Signals:
@@ -146,6 +148,7 @@ class Pinner(QObject):
         issues: Any = None,
         activity: Any = None,
         submit: Any = None,
+        run: Any = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -155,6 +158,7 @@ class Pinner(QObject):
         self._issues = issues
         self._activity = activity
         self._submit = submit
+        self._run = run
         self._active: dict[str, bool] = {}
         self._cancelled: set[str] = set()
 
@@ -213,16 +217,32 @@ class Pinner(QObject):
         :class:`~onedriveui.models.SyncIssue` the user can see and act on, not
         an exception that reaches them as a traceback or, worse, nothing at all.
         """
+        return self._freed(rel_path, *self._evict(rel_path))
+
+    def free_in_background(self, rel_path: str) -> None:
+        """:meth:`free_up_space` with the disk work on a worker.
+
+        A folder can hold thousands of files, and the file manager's menu calls
+        this on the GUI thread. What follows the unlinking runs back there.
+        """
+        if self._run is None:
+            self.free_up_space(rel_path)
+            return
+        self._run(lambda: self._evict(rel_path),
+                  lambda result: self._freed(rel_path, *result))
+
+    def _evict(self, rel_path: str) -> tuple[int | None, str]:
+        """``(bytes, why it was refused)``. No bytes at all when it failed."""
         endpoint = self._endpoint()
         if endpoint is None:
-            return 0
+            return None, ""
         try:
             info = vfs.disk_cache_info(endpoint)
             queue_names = {item.name for item in vfs.queue(endpoint)}
         except RC_FAILURES:
             log.warning("could not read the VFS before freeing %s", rel_path,
                         exc_info=True)
-            return 0
+            return None, ""
 
         # A folder needs `evict_tree`, which checks every item under the prefix
         # against invariant I3 *before* unlinking any of them. `evict` on a
@@ -239,12 +259,26 @@ class Pinner(QObject):
             freed = (vfs.evict_tree(info, rel_path, queue_names) if is_folder
                      else vfs.evict(info, rel_path, queue_names))
         except SafetyRefusal as refusal:
-            self._refuse(rel_path, str(refusal))
-            return 0
+            return 0, str(refusal)
         except OSError:
             log.error("could not free %s", rel_path, exc_info=True)
-            return 0
+            return None, ""
 
+        return freed, ""
+
+    def _freed(self, rel_path: str, freed: int | None, refusal: str) -> int:
+        """Record what :meth:`_evict` did. Returns the bytes reclaimed."""
+        if refusal:
+            self._refuse(rel_path, refusal)
+            return 0
+        if freed is None:
+            return 0
+        # The pins inside a folder too, or the next sweep downloads them again.
+        beneath = rel_path.rstrip("/") + "/"
+        for pin in repo_files.pins(self.account.id):
+            if pin.rel_path.startswith(beneath):
+                repo_files.clear_pin(self.account.id, pin.rel_path,
+                                     writer=self._writer)
         repo_files.clear_pin(self.account.id, rel_path, writer=self._writer)
         self._emit_state(rel_path, FileState.ONLINE_ONLY)
         self._record(rel_path, "freed", freed)

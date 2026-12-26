@@ -85,7 +85,8 @@ class TestExtensionImports:
 
     def test_it_imports_only_the_standard_library_and_gi(self):
         allowed = {"__future__", "json", "os", "socket", "threading", "typing",
-                   "gi", "sys", "time", "logging", "errno", "stat"}
+                   "gi", "sys", "time", "logging", "errno", "stat",
+                   "hashlib", "struct", "zlib"}
         tree = ast.parse(ext_source())
         used = set()
         for node in ast.walk(tree):
@@ -120,6 +121,9 @@ class TestDuplicatedConstants:
     def test_the_socket_path_matches_paths(self):
         assert ext_namespace()["SOCKET_PATH"] == str(paths.ipc_socket())
 
+    def test_the_cache_roots_path_matches_paths(self):
+        assert ext_namespace()["CACHE_ROOTS_PATH"] == str(paths.cache_roots_file())
+
     def test_the_protocol_version_matches(self):
         from onedriveui.platform.ipc import PROTOCOL_VERSION
 
@@ -135,7 +139,8 @@ class TestDuplicatedConstants:
         from onedriveui.models import RecoveryAction
 
         known = {a.value for a in RecoveryAction} | {"pin"}
-        for action, label in ext_namespace()["MENU_ITEMS"]:
+        ext = ext_namespace()
+        for action, label in (*ext["MENU_ITEMS"], ext["FREE_ITEM"]):
             assert action in known, action
             assert label
 

@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Final
+
+from PySide6.QtCore import QTimer
 
 from onedriveui.bus import BUS
 from onedriveui.data import db
 from onedriveui.models import AccountInfo
 
 log = logging.getLogger(__name__)
+
+#: When a scan could not reach the mount: how long to wait, and how many times.
+_SCAN_RETRY_MS: Final = 15_000
+_SCAN_RETRIES: Final = 4
 
 
 def _refresh_quota(pool: Any, quota: Any, engine_ref: dict) -> None:
@@ -84,7 +90,8 @@ def _prune(writer: Any, decisions: Any) -> None:
         log.warning("could not schedule the database prune", exc_info=True)
 
 
-def _scan_cache(pool: Any, filestate: Any, ipc: Any) -> None:
+def _scan_cache(pool: Any, filestate: Any, ipc: Any,
+                retries: int = _SCAN_RETRIES) -> None:
     """Walk the VFS cache into ``cache_index``, then repaint the file manager.
 
     `FileStateService.rebuild()` is what fills the table every emblem is read
@@ -100,6 +107,11 @@ def _scan_cache(pool: Any, filestate: Any, ipc: Any) -> None:
     extension is told the root changed, which is the only way Nautilus re-asks.
     """
     def done(rows: Any) -> None:
+        if getattr(filestate, "unreachable", False) and retries > 0:
+            # A mount that is busy at start-up, and the next scan is hours away.
+            QTimer.singleShot(_SCAN_RETRY_MS, lambda: _scan_cache(
+                pool, filestate, ipc, retries - 1))
+            return
         if ipc is None or not rows:
             return
         try:

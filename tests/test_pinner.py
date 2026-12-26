@@ -246,6 +246,31 @@ class TestFreeUpSpace:
         store.flush()
         assert repo_files.pins(account.id) == []
 
+    def test_freeing_a_folder_clears_the_pins_inside_it(self, qapp, account, store,
+                                                        monkeypatch):
+        """Or the next sweep downloads it all again."""
+        self._vfs(monkeypatch)
+        monkeypatch.setattr(vfs, "evict_tree", lambda info, rel, names: 10)
+        Path(account.sync_root, "Photos").mkdir()
+        for name in ("Photos/a.jpg", "Photos2.jpg"):
+            repo_files.set_pin(account.id, name, mode="pinned", writer=store)
+        assert pinner(account, store).free_up_space("Photos") == 10
+        store.flush()
+        assert [p.rel_path for p in repo_files.pins(account.id)] == ["Photos2.jpg"]
+
+    def test_in_the_background_only_the_disk_work_leaves_the_thread(
+            self, qapp, account, store, monkeypatch):
+        self._vfs(monkeypatch, refuse=True)
+        issues, queued = IssueEngine(account, writer=store), []
+        pin = pinner(account, store, issues=issues,
+                     run=lambda work, done: queued.append((work, done)))
+        pin.free_in_background("a.txt")
+        work, done = queued.pop()
+        result = work()
+        assert issues.open_issues() == []
+        done(result)
+        assert issues.open_issues()[0].code is IssueCode.FILE_IN_USE
+
     def test_no_endpoint_frees_nothing(self, qapp, account, store):
         assert Pinner(account, writer=store,
                       endpoint=lambda: None).free_up_space("a.txt") == 0

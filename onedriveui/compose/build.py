@@ -192,7 +192,9 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     # UI, which is the freeze §7.3 exists to prevent.
     pinner = Pinner(account, endpoint=mount_endpoint, writer=writer,
                     issues=issues, activity=activity,
-                    submit=lambda fn: io_pool().submit(fn, kind="hydrate"))
+                    submit=lambda fn: io_pool().submit(fn, kind="hydrate"),
+                    run=lambda work, done: io_pool().submit(
+                        work, kind="evict", on_done=done))
     filestate = FileStateService(account, endpoint=mount_endpoint, writer=writer)
 
     # The two Settings actions that confirmed and then did nothing. `services`

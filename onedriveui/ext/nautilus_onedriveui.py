@@ -37,10 +37,14 @@ Python extension crashes the file manager's menu.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
+import struct
 import threading
+import time
+import zlib
 from typing import Any
 
 import gi
@@ -55,7 +59,7 @@ for _api in ("4.1", "4.0"):
         continue
 else:
     raise ImportError("no Nautilus 4.x typelib found (need nautilus-python)")
-from gi.repository import GObject, Nautilus  # noqa: E402
+from gi.repository import GLib, GObject, Nautilus  # noqa: E402
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Duplicated constants
@@ -70,6 +74,9 @@ from gi.repository import GObject, Nautilus  # noqa: E402
 SOCKET_PATH = os.path.join(
     os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
     "onedriveui", "ipc.sock")
+
+#: `paths.cache_roots_file()`.
+CACHE_ROOTS_PATH = os.path.join(os.path.dirname(SOCKET_PATH), "cache-roots.json")
 
 #: `platform.ipc.PROTOCOL_VERSION`.
 PROTOCOL_VERSION = 1
@@ -117,10 +124,21 @@ LABEL_FOR_STATE = {
 #: `Supervisor.do()` exactly like the tray menu.
 MENU_ITEMS = (
     ("pin", "Always keep on this device"),
-    ("free_up_space", "Free up space"),
     ("open_web", "View online"),
     ("stop_syncing_item", "Stop syncing this item"),
 )
+
+#: Directly in the context menu rather than in the submenu, where nobody found it.
+FREE_ITEM = ("free_up_space", "Free up space")
+#: The states of a file that has something to free. A folder is always offered it:
+#: its own state says nothing about what is inside.
+FREEABLE = ("local", "pinned", "partial")
+
+#: How long a state is believed. The engine has no way to call this process, so a
+#: file that was freed or downloaded would otherwise keep its old emblem for good.
+STATE_TTL_S = 5.0
+#: When to ask again about items an action was started on.
+REFRESH_AFTER_MS = (1500, 6000)
 
 COLUMN_NAME = "OneDriveUI::status"
 COLUMN_ATTRIBUTE = "onedriveui_status"
@@ -234,6 +252,117 @@ class IpcClient:
         return bool(reply and reply.get("op") == "ok")
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# Thumbnails
+#
+# Nautilus takes the mount for a local disk, so it reads every picture and video
+# of a folder to draw it, and reading is what downloads a file. The freedesktop
+# thumbnail specification has an answer: a file with a *failure mark* for its
+# current mtime is not tried again. So online-only files get one, and lose it once
+# they are on this disk. A thumbnail that already exists is shown regardless.
+#
+# This looks at rclone's sidecars directly. Asking the engine would not do: while
+# it is busy or closed there is no answer, and the folder would be downloaded.
+# ═════════════════════════════════════════════════════════════════════════════
+
+FAIL_DIR = os.path.join(GLib.get_user_cache_dir(), "thumbnails", "fail",
+                        "gnome-thumbnail-factory")
+#: Tells our marks from those of files that really cannot be drawn.
+MARK_SOFTWARE = b"OneDriveUI"
+
+_roots: dict[str, str] = {}
+_roots_stamp: tuple | None = None
+
+
+def _cache_roots() -> dict[str, str]:
+    """``{sync root: vfsMeta directory}``, read again only when it changed."""
+    global _roots, _roots_stamp
+    try:
+        info = os.stat(CACHE_ROOTS_PATH)
+        stamp = (info.st_mtime_ns, info.st_ino)
+        if stamp != _roots_stamp:
+            with open(CACHE_ROOTS_PATH, encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            _roots = loaded if isinstance(loaded, dict) else {}
+            _roots_stamp = stamp
+    except (OSError, ValueError):
+        pass                            # the last answer is still the best one
+    return _roots
+
+
+def _sidecar_for(path: str) -> str:
+    """Where rclone describes its copy of a file, or ``""`` outside a mount."""
+    for root, meta in _cache_roots().items():
+        if path.startswith(root + "/"):
+            return os.path.join(meta, path[len(root) + 1:])
+    return ""
+
+
+def _is_whole(sidecar: str) -> bool | None:
+    """Whether the whole file is on this disk. ``None``: cannot be told now."""
+    try:
+        with open(sidecar, "rb") as handle:
+            meta = json.load(handle)
+        size, ranges = int(meta.get("Size") or 0), meta.get("Rs") or []
+        if meta.get("Dirty") or size == 0:
+            return True
+        return (len(ranges) == 1 and ranges[0]["Pos"] == 0
+                and ranges[0]["Size"] >= size)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None                     # rclone is rewriting it
+
+
+def _mark_png(uri: str, mtime: int) -> bytes:
+    """A failure mark: one transparent pixel and the two keys that identify it."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + chunk(b"tEXt", b"Software\0" + MARK_SOFTWARE)
+            + chunk(b"tEXt", b"Thumb::URI\0" + uri.encode("ascii", "replace"))
+            + chunk(b"tEXt", b"Thumb::MTime\0" + str(mtime).encode())
+            + chunk(b"IDAT", zlib.compress(b"\0" * 5))
+            + chunk(b"IEND", b""))
+
+
+def _keep_from_downloading(file: Any, path: str) -> None:
+    """Mark an online-only file, or take our mark off one that has arrived.
+
+    Called before Nautilus gets to the file's thumbnail.
+    """
+    sidecar = _sidecar_for(path)
+    if not sidecar or file.is_directory():
+        return
+    whole = _is_whole(sidecar)
+    if whole is None:
+        return
+    uri = file.get_uri()
+    mark = os.path.join(
+        FAIL_DIR, hashlib.md5(uri.encode(), usedforsecurity=False).hexdigest() + ".png")
+    try:
+        with open(mark, "rb") as handle:
+            found = handle.read(4096)
+    except OSError:
+        found = b""
+    if whole:
+        if MARK_SOFTWARE in found:
+            os.unlink(mark)
+        return
+    wanted = _mark_png(uri, int(os.stat(path).st_mtime))
+    if found == wanted:
+        return
+    os.makedirs(FAIL_DIR, mode=0o700, exist_ok=True)
+    partial = f"{mark}.{os.getpid()}"
+    with open(partial, "wb") as handle:
+        handle.write(wanted)
+    os.chmod(partial, 0o600)
+    os.replace(partial, mark)
+
+
 def _client() -> IpcClient:
     """The shared client, created once even across the double import."""
     global _CLIENT
@@ -280,6 +409,8 @@ class OneDriveUIProvider(GObject.GObject,
         #: Absolute path -> state, filled by `update_file_info` and read by it.
         #: The only reason a synchronous hook can be fast enough.
         self._cache: dict[str, str] = {}
+        #: Absolute path -> when its state stops being believed.
+        self._expires: dict[str, float] = {}
         # The client discards `invalidate` pushes unless someone is listening,
         # and this provider owns the cache those pushes are about.
         _client().on_invalidate = self.invalidate
@@ -305,10 +436,12 @@ class OneDriveUIProvider(GObject.GObject,
         if not path:
             return
 
-        state = self._cache.get(path)
-        if state is None:
-            state = self._fetch(path)
+        try:
+            _keep_from_downloading(file, path)
+        except Exception:  # noqa: BLE001 - Nautilus must never see a traceback
+            pass
 
+        state = self._state_of(path)
         emblem = _emblem_for(file, state)
         if emblem:
             # The BARE stem: Nautilus builds a GThemedIcon trying
@@ -317,11 +450,21 @@ class OneDriveUIProvider(GObject.GObject,
         file.add_string_attribute(COLUMN_ATTRIBUTE,
                                   LABEL_FOR_STATE.get(state, ""))
 
+    def _state_of(self, path: str) -> str:
+        state = self._cache.get(path)
+        if state is None or time.monotonic() >= self._expires.get(path, 0.0):
+            state = self._fetch(path)
+        return state
+
     def _fetch(self, path: str) -> str:
-        """One round trip, cached. ``"unknown"`` when the engine is not there."""
+        """One round trip, cached. ``"unknown"`` when the engine never answered."""
         states = _client().states([path])
         for key, value in states.items():
             self._cache[key] = value
+            self._expires[key] = time.monotonic() + STATE_TTL_S
+        if not states:
+            # Busy or closed. Do not wait for it again on every redraw.
+            self._expires[path] = time.monotonic() + STATE_TTL_S
         return self._cache.get(path, "unknown")
 
     def invalidate(self, paths: list[str]) -> None:
@@ -333,6 +476,7 @@ class OneDriveUIProvider(GObject.GObject,
         """
         for path in paths:
             self._cache.pop(path, None)
+            self._expires.pop(path, None)
 
     # ═════════════════════════════════════════════════════════════════════════
     # ColumnProvider
@@ -358,11 +502,21 @@ class OneDriveUIProvider(GObject.GObject,
         makes the menu silently not appear, which is indistinguishable from the
         extension not being installed.
         """
-        files = args[-1] if args else []
-        paths = [p for p in (_path_of(f) for f in files or []) if p]
+        files = [f for f in (args[-1] if args else None) or [] if _path_of(f)]
+        paths = [_path_of(f) for f in files]
         if not paths:
             return ()
-        return (self._submenu(paths),)
+        freeable = [f for f in files if self._can_free(f)]
+        if not freeable:
+            return (self._submenu(paths, files),)
+        return (self._item(*FREE_ITEM, [_path_of(f) for f in freeable], freeable),
+                self._submenu(paths, files))
+
+    def _can_free(self, file: Any) -> bool:
+        path = _path_of(file)
+        if file.is_directory():
+            return bool(_sidecar_for(path))
+        return self._state_of(path) in FREEABLE
 
     def get_background_items(self, *args: Any) -> tuple:
         """The menu for the folder background.
@@ -379,20 +533,26 @@ class OneDriveUIProvider(GObject.GObject,
         path = _path_of(candidates) if candidates is not None else ""
         if not path:
             return ()
-        return (self._submenu([path]),)
+        return (self._submenu([path], [candidates]),)
 
-    def _submenu(self, paths: list[str]) -> Any:
+    def _item(self, action: str, label: str, paths: list[str],
+              files: list[Any]) -> Any:
+        item = Nautilus.MenuItem(name=f"OneDriveUI::{action}", label=label)
+        item.connect("activate", self._on_activate, action, list(paths),
+                     list(files))
+        return item
+
+    def _submenu(self, paths: list[str], files: list[Any]) -> Any:
         top = Nautilus.MenuItem(name="OneDriveUI::menu", label="OneDrive",
                                 tip="OneDrive actions")
         submenu = Nautilus.Menu()
         top.set_submenu(submenu)
         for action, label in MENU_ITEMS:
-            item = Nautilus.MenuItem(name=f"OneDriveUI::{action}", label=label)
-            item.connect("activate", self._on_activate, action, list(paths))
-            submenu.append_item(item)
+            submenu.append_item(self._item(action, label, paths, files))
         return top
 
-    def _on_activate(self, _item: Any, action: str, paths: list[str]) -> None:
+    def _on_activate(self, _item: Any, action: str, paths: list[str],
+                     files: list[Any]) -> None:
         """Hand the action to the engine, which runs it through ``do()``.
 
         Nothing is performed here. The extension has no guards, no database and
@@ -400,3 +560,15 @@ class OneDriveUIProvider(GObject.GObject,
         whether an action is safe is the Supervisor.
         """
         _client().do(action, paths)
+        for delay in REFRESH_AFTER_MS:
+            GLib.timeout_add(delay, self._look_again, paths, files)
+
+    def _look_again(self, paths: list[str], files: list[Any]) -> bool:
+        """Ask for fresh emblems, for the items and what is inside them."""
+        stale = [known for known in self._cache
+                 if any(known == path or known.startswith(path + "/")
+                        for path in paths)]
+        self.invalidate(stale)
+        for file in files:
+            file.invalidate_extension_info()
+        return False                    # once

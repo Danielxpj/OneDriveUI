@@ -31,19 +31,25 @@ a file that is sitting right there.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import Any, Final
 
 from PySide6.QtCore import QObject, Signal
 
+from onedriveui import paths
+from onedriveui.atomicio import atomic_write_json
 from onedriveui.bus import BUS
 from onedriveui.constants import IPC_BUDGET_MS
 from onedriveui.data import repo_files, repo_sync
 from onedriveui.models import AccountInfo, FileState, FileStatus
+from onedriveui.errors import SafetyRefusal
 from onedriveui.rc import vfs
 from onedriveui.rc.client import RC_FAILURES
+from onedriveui.rc.vfs_cache import entry_for, meta_path, read_sidecar
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +58,10 @@ __all__ = ["FileStateService", "BUDGET_MS"]
 #: What the Nautilus IPC has to answer within. Nautilus calls us on its own UI
 #: thread and cannot be told to wait.
 BUDGET_MS: Final = IPC_BUDGET_MS
+
+#: Up to how many paths are looked up on disk instead of in the index, which is
+#: only rewritten every few hours. Nautilus asks for one at a time.
+LIVE_MAX: Final = 32
 
 
 class FileStateService(QObject):
@@ -93,6 +103,10 @@ class FileStateService(QObject):
         #: Whether a cache scan has ever completed for this account. Decides
         #: what a path with no row means; see `_merge`. ``None`` until asked.
         self._scanned: bool | None = None
+        #: Where rclone keeps its sidecars. Known once a scan has asked.
+        self._cache_info: Any = None
+        #: Whether the last :meth:`rebuild` could not reach the mount.
+        self.unreachable = False
 
     # ═════════════════════════════════════════════════════════════════════════
     # Reads — the IPC hot path
@@ -138,15 +152,53 @@ class FileStateService(QObject):
             readable = True
 
         out: dict[str, FileStatus] = {}
+        indexed = readable and self._has_scanned()
+        live = self._cache_info is not None and len(rel_paths) <= LIVE_MAX
         for rel_path in rel_paths:
-            out[rel_path] = self._merge(rel_path, rows.get(rel_path),
-                                        indexed=readable and self._has_scanned())
+            row = rows.get(rel_path)
+            if live:
+                row = self._on_disk(rel_path, row)
+            out[rel_path] = self._merge(rel_path, row, indexed=indexed)
 
         elapsed_ms = (time.monotonic() - started) * 1000.0
         if elapsed_ms > BUDGET_MS:
             log.warning("statuses(%d paths) took %.1f ms, over the %d ms budget",
                         len(rel_paths), elapsed_ms, BUDGET_MS)
         return out
+
+    def _on_disk(self, rel_path: str, row: Any) -> Any:
+        """What the cache holds right now, or `row` when that cannot be told.
+
+        One small read. Without it a file that was just freed, or just opened,
+        kept its old badge until the next scan.
+        """
+        try:
+            sidecar = meta_path(self._cache_info, rel_path)
+            meta = read_sidecar(sidecar)
+            if meta:
+                return entry_for(rel_path, meta)
+            # Empty is also what a sidecar reads as while rclone rewrites it.
+            return row if sidecar.exists() else None
+        except (OSError, ValueError, TypeError, SafetyRefusal):
+            return row
+
+    def _publish_cache_root(self) -> None:
+        """Tell the Nautilus extension where the sidecars are. It must know what
+        is online-only even while this process is busy or closed."""
+        target = paths.cache_roots_file()
+        try:
+            try:
+                roots = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                roots = {}
+            if not isinstance(roots, dict):
+                roots = {}
+            root = str(Path(self.account.sync_root).expanduser())
+            meta = str(self._cache_info.path_meta)
+            if roots.get(root) != meta:
+                atomic_write_json(target, {**roots, root: meta})
+        except OSError:
+            log.warning("could not write %s", target, exc_info=True)
 
     def _has_scanned(self) -> bool:
         """Whether `cache_index` has ever been written for this account."""
@@ -252,7 +304,12 @@ class FileStateService(QObject):
         except RC_FAILURES:
             log.warning("could not reach the VFS to rebuild the cache index",
                         exc_info=True)
+            self.unreachable = True
             return 0
+        self.unreachable = False
+        if info.path_meta:
+            self._cache_info = info
+            self._publish_cache_root()
 
         generation = repo_files.next_cache_generation(self.account.id)
         rows = []

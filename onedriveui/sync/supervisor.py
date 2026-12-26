@@ -879,7 +879,7 @@ class Supervisor(QObject):
             log.warning("no pinner wired; free-up-space was not performed")
             return
         if rel_path:
-            self._pinner.free_up_space(rel_path)
+            self._pinner.free_in_background(rel_path)
         else:
             self._pinner.free_up_all()
 

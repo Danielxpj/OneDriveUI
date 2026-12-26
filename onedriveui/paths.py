@@ -204,6 +204,12 @@ def ipc_socket() -> Path:
     return runtime_dir() / "ipc.sock"
 
 
+def cache_roots_file() -> Path:
+    """runtime_dir()/cache-roots.json — `{sync root: vfsMeta directory}`, for the
+    Nautilus extension to see by itself what is on this disk."""
+    return runtime_dir() / "cache-roots.json"
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # rclone's own files — we read them; rclone owns them
 # ─────────────────────────────────────────────────────────────────────────────

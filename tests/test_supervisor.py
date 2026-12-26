@@ -622,9 +622,8 @@ class TestDo:
                 self.freed: list[str] = []
                 self.all = 0
 
-            def free_up_space(self, rel_path):
+            def free_in_background(self, rel_path):
                 self.freed.append(rel_path)
-                return 1
 
             def free_up_all(self):
                 self.all += 1
