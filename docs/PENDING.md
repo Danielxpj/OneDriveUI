@@ -43,7 +43,9 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 11. **El reparto de `app.py`, `config.py`, `rc/vfs.py` y `widgets/lists.py` no se ha ejecutado.** Sólo se
     ha comprobado leyendo el código. Lo primero que hay que probar es un arranque normal y un primer
     inicio completo: asistente, inicio de sesión, cuenta guardada y motor en marcha.
-12. **El Centro de actividad nuevo está sin probar en la sesión real y sus tests están desfasados.** Sólo
+12. **Movimientos y borrados** sólo se registran en las carpetas vigiladas: los dos primeros niveles y las que
+    se abren en Nautilus. Lo hecho en otro equipo o desde una terminal en otra carpeta no sale.
+13. **El Centro de actividad nuevo está sin probar en la sesión real y sus tests están desfasados.** Sólo
     se ha dibujado con datos inventados y sin pantalla. Falta ver en GNOME Wayland dónde se abren la
     ventana y sus menús, "Open file" a través del portal, y una ráfaga real de miles de ficheros. En
     `tests/test_ui_activity_center.py` hay tests que esperan cinco botones en el pie, filas sin

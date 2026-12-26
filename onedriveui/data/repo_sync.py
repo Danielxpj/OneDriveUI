@@ -123,7 +123,9 @@ _ACTIVITY_COLUMNS = (
 
 def _activity_from_row(row: sqlite3.Row) -> ActivityEvent:
     """Build an :class:`~onedriveui.models.ActivityEvent` from a table row."""
+    moved = str(row["verb"]) in (ActivityVerb.MOVED, ActivityVerb.RENAMED)
     return ActivityEvent(
+        from_path=str(row["src_fs"] or "") if moved else "",
         id=int(row["id"]),
         account_id=str(row["account_id"]),
         rel_path=str(row["rel_path"]),
@@ -158,7 +160,8 @@ def append_activity(
 
     Args:
         event: The event. ``event.id`` is ignored — the table assigns it.
-        src_fs: The rclone source fs, kept for diagnostics only.
+        src_fs: The rclone source fs, kept for diagnostics only. A move has none,
+            and stores where the item was in that column instead.
         dst_fs: The rclone destination fs.
         writer: The writer to submit to. Defaults to the application's.
         sync: Wait for the commit and return the new row id. Off by default:
@@ -180,7 +183,8 @@ def append_activity(
         str(event.verb), event.direction, str(event.state), int(event.bytes),
         int(event.size), event.started_at or utcnow_iso(), event.completed_at,
         event.error, str(event.error_kind) if event.error_kind else None,
-        event.job_group, event.run_id, src_fs, dst_fs, event.dedupe_key,
+        event.job_group, event.run_id, src_fs or event.from_path, dst_fs,
+        event.dedupe_key,
     )
     sql = (
         "INSERT INTO activity (account_id, rel_path, name, is_dir, verb, "

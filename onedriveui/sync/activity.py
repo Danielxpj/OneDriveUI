@@ -187,8 +187,9 @@ class ActivityFeed(QObject):
 
     def record(self, rel_path: str, verb: ActivityVerb, *,
                state: ActivityState = ActivityState.DONE,
-               size: int = 0, error: str = "") -> ActivityEvent | None:
-        """Record something this client did itself — a pin, a free-up, a share.
+               size: int = 0, error: str = "", from_path: str = "",
+               is_dir: bool = False) -> ActivityEvent | None:
+        """Record something rclone does not report — a pin, a free-up, a move.
 
         These never appear in rclone's counters, because rclone did not do them,
         and a feed that showed uploads but not "Always kept on this device"
@@ -200,8 +201,16 @@ class ActivityFeed(QObject):
             name=rel_path.rsplit("/", 1)[-1], verb=verb, state=state,
             size=size, bytes=size if state is ActivityState.DONE else 0,
             error=error, started_at=now, completed_at=now,
+            from_path=from_path, is_dir=is_dir,
             dedupe_key=rc_stats.dedupe_key("local", rel_path, now),
         ))
+
+    def record_change(self, change: Any) -> ActivityEvent | None:
+        """Store what :class:`~onedriveui.sync.changes.ChangeWatcher` saw. With no
+        new place known, the row is about the old one."""
+        return self.record(change.path or change.from_path, change.verb,
+                           from_path=change.from_path if change.path else "",
+                           is_dir=change.is_dir)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Lifecycle

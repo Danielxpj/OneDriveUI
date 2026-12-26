@@ -559,6 +559,27 @@ class QueueItem:
 
 
 @dataclass(frozen=True, slots=True)
+class UploadBatch:
+    """How far the upload of one folder is. Files that failed are not done."""
+    folder: str = ""                  # "" is the sync folder itself
+    total: int = 0
+    done: int = 0
+    size: int = 0
+    bytes: int = 0
+
+    @property
+    def finished(self) -> bool:
+        return self.done >= self.total
+
+    @property
+    def fraction(self) -> float:
+        """By bytes, or by files when they are all empty."""
+        if self.size > 0:
+            return min(1.0, self.bytes / self.size)
+        return self.done / self.total if self.total else 1.0
+
+
+@dataclass(frozen=True, slots=True)
 class CacheEntry:
     """One parsed vfsMeta sidecar."""
     rel_path: str
@@ -617,6 +638,7 @@ class ActivityEvent:
     job_group: str = ""
     run_id: str = ""
     dedupe_key: str | None = None
+    from_path: str = ""               # moved or renamed: where it was before
 
     @property
     def percentage(self) -> int:

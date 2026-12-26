@@ -12,6 +12,8 @@ log = logging.getLogger(__name__)
 
 #: The services that poll the mount, in the order they are started and stopped.
 LIVE_POLLERS: Final[tuple[str, ...]] = ("stats", "vfs_probe")
+#: What stops with them.
+_FOLLOWERS: Final[tuple[str, ...]] = ("uploads", "changes")
 
 
 @dataclass(slots=True)
@@ -119,6 +121,9 @@ class Engine:
             poller = self.services.get(name)
             if poller is not None and not poller.running:
                 poller.start()
+        changes = self.services.get("changes")
+        if changes is not None:
+            changes.start()
 
         # The limit the user configured, applied the moment there is something
         # to apply it to. On the pool: `ops.set_bwlimit` is a blocking rc call.
@@ -142,7 +147,7 @@ class Engine:
         # Pollers first: each holds a QTimer and an in-flight request, and a
         # reply arriving after the supervisor is gone would be delivered into a
         # half-torn-down engine.
-        for name in LIVE_POLLERS:
+        for name in (*LIVE_POLLERS, *_FOLLOWERS):
             poller = self.services.get(name)
             if poller is not None:
                 try:

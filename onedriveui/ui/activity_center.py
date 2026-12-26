@@ -75,6 +75,7 @@ from onedriveui.strings import (
 from onedriveui.ui import fonts, icons, motion, qss, theme
 from onedriveui.ui.activity_feed import ActivityFeedView
 from onedriveui.ui.activity_model import ActivityModel
+from onedriveui.ui.upload_panel import UploadPanel
 from onedriveui.ui.theme import METRICS, OBJ, PROP, SPACING
 from onedriveui.ui.widgets.chrome import StatusGlyph
 from onedriveui.ui.widgets.containers import InfoBar, InfoBarSeverity, ramp_label
@@ -380,6 +381,8 @@ class ActivityCenter(QWidget):
             Injected, never imported: WP-05 is a wave behind this one.
         quota: The frozen `sync.quota.QuotaService` surface, or None to read the
             quota out of `Facts` instead.
+        uploads: The :class:`~onedriveui.sync.uploads.UploadTracker`, for how far
+            each folder is. None leaves that out.
         status: A :class:`StatusSource`. Defaults to :class:`StatusTables`.
         model: An :class:`~onedriveui.ui.activity_model.ActivityModel` to show.
             One is built and attached to the bus when none is given.
@@ -435,6 +438,7 @@ class ActivityCenter(QWidget):
                  supervisor: Any,
                  quota: Any = None,
                  activity: Any = None,
+                 uploads: Any = None,
                  status: StatusSource | None = None,
                  model: ActivityModel | None = None,
                  size: tuple[int, int] = (0, 0),
@@ -491,6 +495,9 @@ class ActivityCenter(QWidget):
         body.addWidget(self._build_status())
         body.addWidget(self._build_storage())
         body.addWidget(self._build_banner_holder())
+        self._uploads = uploads
+        self._upload_panel = UploadPanel(self._surface, inset=self.INSET)
+        body.addWidget(self._upload_panel)
         body.addWidget(self._build_feed(), 1)
         body.addWidget(self._build_footer())
         self._edges = ResizeEdges(self)
@@ -499,6 +506,9 @@ class ActivityCenter(QWidget):
         if self._owns_model:
             self._model.attach_bus()
         self._connect_bus()
+        if uploads is not None:
+            uploads.changed.connect(self._upload_panel.set_batches)
+            self._upload_panel.set_batches(uploads.batches())
         self.refresh()
 
     # ── construction ─────────────────────────────────────────────────────
@@ -971,6 +981,9 @@ class ActivityCenter(QWidget):
         """The search box, the filters and the list."""
         return self._feed
 
+    def upload_panel(self) -> UploadPanel:
+        return self._upload_panel
+
     def surface(self) -> QFrame:
         """The rounded `#Flyout` body. Exactly :attr:`WIDTH` wide."""
         return self._surface
@@ -1385,5 +1398,8 @@ class ActivityCenter(QWidget):
         """Drop every bus connection. `BUS` is a process-wide singleton, so a
         window that is thrown away without this keeps receiving ticks."""
         self._disconnect_bus()
+        if self._uploads is not None:
+            self._uploads.changed.disconnect(self._upload_panel.set_batches)
+            self._uploads = None
         if self._owns_model:
             self._model.detach_bus()

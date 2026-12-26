@@ -47,10 +47,27 @@ def _wire_ipc(ipc: Any, account: AccountInfo, filestate: Any,
                     "will show no emblems and its menu will do nothing")
 
 
+#: account id -> its `ChangeWatcher`.
+_WATCHERS: dict[str, Any] = {}
+
+
+def watch_visited(account_id: str, watcher: Any) -> None:
+    """Have `watcher` follow the folders the file manager shows."""
+    _WATCHERS[account_id] = watcher
+
+
+def _visited(account_id: str, rel_paths: Any) -> None:
+    watcher = _WATCHERS.get(account_id)
+    if watcher is not None:
+        for folder in {path.rpartition("/")[0] for path in rel_paths}:
+            watcher.look_at(folder)
+
+
 def _states(paths: Any) -> dict[str, str]:
     """Resolve each path through whichever account's root contains it."""
     out: dict[str, str] = {}
-    for acc_root, acc_filestate, _supervisor in list(_IPC_ACCOUNTS.values()):
+    for acc_id, (acc_root, acc_filestate, _supervisor) in list(
+            _IPC_ACCOUNTS.items()):
         rel_for: dict[str, str] = {}
         for absolute in paths:
             if absolute in out:
@@ -61,6 +78,7 @@ def _states(paths: Any) -> dict[str, str]:
                 continue              # not this account's; try the next
         if not rel_for:
             continue
+        _visited(acc_id, rel_for)
         try:
             found = acc_filestate.statuses(list(rel_for))
         except Exception:  # noqa: BLE001 - one account must not blank the rest
@@ -163,5 +181,6 @@ def stop_ipc() -> None:
     global _IPC
     ipc, _IPC = _IPC, None
     _IPC_ACCOUNTS.clear()
+    _WATCHERS.clear()
     if ipc is not None:
         ipc.stop()

@@ -284,7 +284,8 @@ def dedupe_key(group: str, name: str, completed_at: str) -> str:
 
 def transferred_events(body: Mapping[str, Any] | None, *, account_id: str,
                        group: str | None = None,
-                       seen: set[str] | None = None) -> list[ActivityEvent]:
+                       seen: set[str] | None = None,
+                       moves: bool = True) -> list[ActivityEvent]:
     """``core/transferred`` → activity rows. Pure; no I/O.
 
     Args:
@@ -295,6 +296,7 @@ def transferred_events(body: Mapping[str, Any] | None, *, account_id: str,
             server-side, so this is a second belt for a global poll.
         seen: Dedupe keys already handled. Updated in place with the keys of
             the rows returned, so the next poll skips them.
+        moves: Keep moved files. Their rows carry the old name only.
 
     Returns:
         One :class:`~onedriveui.models.ActivityEvent` per newly-seen row, in the
@@ -316,6 +318,8 @@ def transferred_events(body: Mapping[str, Any] | None, *, account_id: str,
             continue
         what = _str(row.get("what")).lower()
         if what in _NON_EVENT_WHAT or row.get("checked"):
+            continue
+        if not moves and what in ("moving", "renaming"):
             continue
         row_group = _str(row.get("group"))
         if group is not None and row_group != group:
@@ -526,7 +530,8 @@ class StatsPoller(QObject):
                  group: str | None = None, writer: DbWriter | None = None,
                  idle_ms: int = TICK_IDLE_MS, active_ms: int = TICK_ACTIVE_MS,
                  paused_ms: int = TICK_PAUSED_MS, emit_bus: bool = True,
-                 drain: bool = True, parent: QObject | None = None) -> None:
+                 drain: bool = True, moves: bool = True,
+                 parent: QObject | None = None) -> None:
         """
         Args:
             client: The :class:`~onedriveui.rc.client.RcClient` to poll through.
@@ -543,6 +548,8 @@ class StatsPoller(QObject):
             emit_bus: Mirror ``transfers_updated`` onto the application bus.
             drain: Read ``core/transferred`` when a transfer completes, and
                 persist the rows.
+            moves: Store moved files too. Off where something else knows both
+                ends of the move.
             parent: Qt parent.
         """
         super().__init__(parent)
@@ -555,6 +562,7 @@ class StatsPoller(QObject):
         self._paused_ms = max(1, int(paused_ms))
         self._emit_bus = bool(emit_bus)
         self._drain = bool(drain)
+        self._moves = bool(moves)
         self._paused = False
         self._forced_ms: int | None = None
         self._last = CoreStats()
@@ -764,7 +772,8 @@ class StatsPoller(QObject):
         self._draining = False
         self._drain_call = None
         events = transferred_events(body, account_id=self._account_id,
-                                    group=self._group, seen=self._seen)
+                                    group=self._group, seen=self._seen,
+                                    moves=self._moves)
         self._trim_seen(events)
         if not events:
             return

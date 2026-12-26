@@ -10,7 +10,7 @@ from typing import Any, Final
 
 from onedriveui import config
 from onedriveui.compose.engine import Engine
-from onedriveui.compose.ipc_bridge import _shared_ipc, _wire_ipc
+from onedriveui.compose.ipc_bridge import _shared_ipc, _wire_ipc, watch_visited
 from onedriveui.compose.jobs import (
     _prune,
     _refresh_quota,
@@ -90,6 +90,7 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     from onedriveui.rc.mountd import MountController
     from onedriveui.rc.stats import StatsPoller, VfsStatsPoller
     from onedriveui.sync.bandwidth import BandwidthController
+    from onedriveui.sync.changes import ChangeWatcher
     from onedriveui.sync.activity import ActivityFeed
     from onedriveui.sync.decisions import DecisionCenter
     from onedriveui.sync.filestate import FileStateService
@@ -101,6 +102,7 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     from onedriveui.sync.quota import QuotaService
     from onedriveui.sync.selective import SelectiveSync
     from onedriveui.sync.supervisor import Supervisor
+    from onedriveui.sync.uploads import UploadTracker
 
     cfg = cfg if cfg is not None else config.load()
     if writer is None:
@@ -148,7 +150,7 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     # `transferring[]`, which is the live in-flight list and is per-transfer
     # accurate either way; the cumulative aggregates are not used for state.
     stats = StatsPoller(mount_client, account_id=account.id, group=None,
-                        writer=writer)
+                        writer=writer, moves=headless)
     vfs_probe = VfsStatsPoller(mount_client)
 
     # Re-authorisation. Without this the token simply expires and the client is
@@ -285,9 +287,20 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     supervisor.collector.set_mount_enabled(
         bool(cfg.get("mount.enabled", True, account_id=account.id)))
 
+    # Both ask rclone or the mount, so both do it on the pool.
+    def on_pool(work: Any, done: Any) -> None:
+        pool.submit(work, kind="rc", on_done=done,
+                    on_error=lambda _exc: done(None))
+
+    uploads = UploadTracker(endpoint=mount_endpoint, run=on_pool)
+    vfs_probe.vfs_updated.connect(uploads.on_vfs)
+    stats.transfers_updated.connect(uploads.on_transfers)
+    changes = ChangeWatcher(account, report=activity.record_change, run=on_pool)
+
     # The file-manager integration, which was built and then never switched on.
     if ipc is not None:
         _wire_ipc(ipc, account, filestate, supervisor)
+        watch_visited(account.id, changes)
 
     return Engine(account=account, writer=writer, supervisor=supervisor,
                   desired_bandwidth=_bandwidth_state(cfg),
@@ -302,4 +315,5 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
                             "rcd_client": rcd_client, "auth": auth,
                             "stats": stats,
                             "vfs_probe": vfs_probe, "bandwidth": bandwidth,
+                            "uploads": uploads, "changes": changes,
                             "pool": pool})

@@ -613,6 +613,15 @@ class ACTIVITY:
         IssueCode.PERMISSION_LOST:    "You no longer have permission",
     }
 
+    #: Where something came from, when that is known.
+    MOVED_FROM_TO = "Moved from {source} to {target}"
+    RENAMED_FROM  = "Renamed from {name}"
+
+    #: The upload of a whole folder.
+    BATCH_COUNT = "{done} of {total}"
+    BATCH_SIZE  = "Uploading · {done} of {size}"
+    BATCH_DONE  = "All {n} files are in OneDrive · {size}"
+
     GROUP_RETRIED = "{n} files failed, then tried again"
     SAME_FILE     = "{n} times"          # one file, repeatedly
     EXPANDED      = "expanded"           # read out by a screen reader

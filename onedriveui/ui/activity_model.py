@@ -382,6 +382,17 @@ def _folder_name(folder: str) -> str:
     return _basename(folder) or ACTIVITY.ROOT_FOLDER
 
 
+def _origin_text(event: ActivityEvent) -> str:
+    """"Moved from Work to Archive", or "" when the origin is not known."""
+    if not event.from_path:
+        return ""
+    if event.verb is ActivityVerb.RENAMED:
+        return t(ACTIVITY.RENAMED_FROM, name=_basename(event.from_path))
+    return t(ACTIVITY.MOVED_FROM_TO,
+             source=_folder_name(event.from_path.rpartition("/")[0]),
+             target=_folder_name(event.rel_path.rpartition("/")[0]))
+
+
 def _size_text(size: int) -> str:
     return units.human_bytes(size) if size > 0 else ""
 
@@ -1287,6 +1298,11 @@ class ActivityModel(QAbstractListModel):
             return replace(payload, subtitle=folder,
                            error_text=short or payload.error_text)
         if event.state is ActivityState.DONE:
+            origin = _origin_text(event)
+            if origin:                  # a move names both folders already
+                renamed = event.verb is ActivityVerb.RENAMED
+                return replace(payload, subtitle=_join(
+                    origin, folder if renamed else ""))
             size = _size_text(event.size)
             verb = "" if member and size else VERB_LABEL[str(event.verb)]
             return replace(payload, subtitle=_join(verb, size, folder))
@@ -1317,5 +1333,8 @@ class ActivityModel(QAbstractListModel):
         files = len({entry.path for entry in row.members})
         size = sum(max(0, entry.event.size) for entry in row.members) if done else 0
         title = ACTIVITY.GROUP[str(event.verb)] if done else ACTIVITY.GROUP_RETRIED
+        if done and event.verb is ActivityVerb.MOVED:
+            origins = {_origin_text(entry.event) for entry in row.members}
+            folder = origins.pop() or folder if len(origins) == 1 else folder
         return ActivityRow(name=t(title, n=files), icon_key=GLYPH_FOLDER, is_dir=True,
                            subtitle=_join(_size_text(size), folder), **common)

@@ -172,6 +172,40 @@ def _numbered(events: list) -> list:
     return [replace(event, id=len(events) - at) for at, event in enumerate(events)]
 
 
+def _batches() -> tuple:
+    from onedriveui.models import UploadBatch
+
+    return (UploadBatch("Books", total=142, done=96, size=259_504_000,
+                        bytes=181_200_000),
+            UploadBatch("Work/Quarterly reports", total=38, done=38,
+                        size=84_000_000, bytes=84_000_000))
+
+
+def _moved_history() -> list:
+    """Moves, renames and deletions on top of the usual history."""
+    from dataclasses import replace
+
+    from onedriveui.models import ActivityVerb
+
+    old = _history()
+    done = replace(old[0], error=None, error_kind=None, size=0, is_dir=False)
+
+    def event(at: int, verb: ActivityVerb, path: str, source: str = "",
+              is_dir: bool = False) -> Any:
+        return replace(done, rel_path=path, name=path.rpartition("/")[2],
+                       verb=verb, from_path=source, is_dir=is_dir,
+                       dedupe_key=f"change-{at}")
+
+    new = [event(0, ActivityVerb.MOVED, "Archive/Report.pdf", "Work/Report.pdf"),
+           event(1, ActivityVerb.RENAMED, "Work/Budget final.xlsx",
+                 "Work/Budget.xlsx"),
+           event(2, ActivityVerb.MOVED, "Archive/2024", "2024", True),
+           event(3, ActivityVerb.DELETED, "Work/Old notes.txt")]
+    new += [event(at, ActivityVerb.MOVED, f"Photos/Trip/{at}.jpg", f"Inbox/{at}.jpg")
+            for at in range(4, 16)]
+    return _numbered(new + old)
+
+
 class _Feed:
     """Stored history in a list, answering the way `ActivityFeed` does."""
 
@@ -218,7 +252,8 @@ def _transfers() -> list:
 
 def _activity(*, events: Callable[[], list] = _history, moving: bool = True,
               state: str = "SYNCING", kind: str = "all", search: str = "",
-              expand: str = "", scroll: int = 0, issues: int | None = None) -> Any:
+              expand: str = "", scroll: int = 0, issues: int | None = None,
+              uploads: tuple = ()) -> Any:
     """The flyout, with stored history behind it and transfers in flight.
 
     Args:
@@ -229,6 +264,7 @@ def _activity(*, events: Callable[[], list] = _history, moving: bool = True,
         scroll: How far down to scroll, in px.
         issues: How many sync issues are open. By default, in the WARNING state,
             as many as there are problems in the history.
+        uploads: The `UploadBatch`es of folders on their way up.
     """
     from dataclasses import replace
 
@@ -265,6 +301,7 @@ def _activity(*, events: Callable[[], list] = _history, moving: bool = True,
                    and model.path_at(at).endswith(expand))
         model.toggle(row)
         feed.list_view().setCurrentIndex(model.index(row, 0))
+    window.upload_panel().set_batches(uploads)
     window.adjust_height()
     if scroll:
         from PySide6.QtCore import QTimer
@@ -333,6 +370,10 @@ WINDOWS: dict[str, Callable[[], Any]] = {
                                         state="UP_TO_DATE"),
     "activity_paused": lambda: _activity(moving=False, state="PAUSED_MANUAL"),
     "activity_metered": lambda: _activity(moving=False, state="PAUSED_METERED"),
+    "activity_folders": lambda: _activity(uploads=_batches()),
+    "activity_moves": lambda: _activity(
+        events=_moved_history, moving=False, state="UP_TO_DATE",
+        uploads=_batches()[1:]),
     "activity_long": lambda: _activity(events=_long_history),
     "activity_menu": lambda: _row_menu("Quarterly"),
     "activity_group_menu": lambda: _row_menu("35 files"),

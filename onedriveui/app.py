@@ -536,6 +536,7 @@ class Application:
             window = ActivityCenter(engine.account, supervisor=engine.supervisor,
                                     quota=engine.services.get("quota"),
                                     activity=engine.services.get("activity"),
+                                    uploads=engine.services.get("uploads"),
                                     size=self._activity_size(account_id))
             window.size_chosen.connect(
                 lambda w, h, a=account_id: self._keep_activity_size(a, w, h))
