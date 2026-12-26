@@ -23,7 +23,7 @@ no account beyond your Microsoft one, nothing phones home.
 
 ## Table of contents
 
-- [Install in three commands](#install-in-three-commands)
+- [Install in one command](#install-in-one-command)
 - [What you get](#what-you-get)
 - [Compatibility](#compatibility)
 - [Requirements](#requirements)
@@ -52,12 +52,19 @@ Read [`docs/PENDING.md`](docs/PENDING.md) before trusting it with anything you c
 
 ---
 
-## Install in three commands
+## Install in one command
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Danielxpj/OneDriveUI/master/install.sh | bash
+```
+
+Run it again to update. It downloads OneDriveUI to `~/.local/share/onedriveui-app`; to keep it
+somewhere else, or to read the code first, clone it yourself:
 
 ```bash
 git clone https://github.com/Danielxpj/OneDriveUI
 cd OneDriveUI
-./scripts/install.sh
+./install.sh
 ```
 
 The installer looks at your distribution, checks the five things `pip` cannot install (rclone,
@@ -204,8 +211,10 @@ What a normal run does, in order:
 It does **not** enable autostart, run the wizard, sign you in, or mount anything. A dead daemon and
 no mount in that final self-check are expected on a fresh install — the wizard starts both.
 
-Uninstalling removes the extension, the icons, the launcher and the venv, and **leaves your config,
-your database, your `rclone.conf` and your files exactly where they are.**
+Uninstalling stops and removes the services, the extension, the icons, the launcher and the venv, and
+**leaves your config, your database, your `rclone.conf` and your files exactly where they are.** It
+refuses while files are still waiting to be uploaded, since nothing would be left to send them;
+`--force` goes ahead anyway.
 
 ---
 

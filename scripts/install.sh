@@ -37,15 +37,19 @@
 #   --check            only report what is missing; change nothing
 #   --yes, -y          answer yes to the dependency prompts (non-interactive)
 #   --no-deps          never install system packages; just say what is missing
-#   --uninstall        remove the extension, icons, launcher and venv
+#   --uninstall        stop and remove the services, extension, icons, launcher
+#                      and venv
+#   --force            uninstall even with files that are not in OneDrive yet
 #   --help, -h         this text
 #
 # UNINSTALL
 #
 #     scripts/install.sh --uninstall
 #
-# which removes the extension, the icons, the launcher and the venv, and leaves
-# your config, your database and your files exactly where they are.
+# which stops and removes the services, the extension, the icons, the launcher
+# and the venv, and leaves your config, your database and your files exactly
+# where they are. It refuses while files are still waiting to be uploaded: they
+# exist only in rclone's cache, and nothing would be left to send them.
 
 set -euo pipefail
 
@@ -64,6 +68,7 @@ PY_MIN_MINOR=12
 ASSUME_YES=0
 INSTALL_DEPS=1
 CHECK_ONLY=0
+FORCE=0
 
 bold=$'\033[1m'; red=$'\033[31m'; green=$'\033[32m'; yellow=$'\033[33m'
 blue=$'\033[34m'; dim=$'\033[2m'; off=$'\033[0m'
@@ -88,6 +93,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --uninstall)      DO_UNINSTALL=1 ;;
         --check|--dry-run) CHECK_ONLY=1 ;;
+        --force)          FORCE=1 ;;
         --yes|-y)         ASSUME_YES=1 ;;
         --no-deps|--no-install-deps) INSTALL_DEPS=0 ;;
         --help|-h)        show_help; exit 0 ;;
@@ -98,7 +104,146 @@ done
 
 # ── uninstall ─────────────────────────────────────────────────────────────
 
+UNITDIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+CLIENT_UNIT="onedriveui.service"
+
+our_units() {  # our_units <glob>... -> the names of our installed unit files
+    local file glob
+    for glob in "$@"; do
+        for file in "$UNITDIR"/$glob; do
+            if [ -f "$file" ]; then basename "$file"; fi
+        done
+    done
+}
+
+# The files our mounts have not uploaded, one per line. Fails when it cannot
+# tell. It looks at the whole cache folder of each mount: the name rclone gives
+# a remote's part of it is not always the remote's name.
+unsent_files() {
+    python3 -I - "$UNITDIR" <<'PY'
+import json, os, pathlib, shlex, sys
+
+caches = set()
+for unit in pathlib.Path(sys.argv[1]).glob("onedriveui-mount@*.service"):
+    text = unit.read_text().replace("\\\n", " ")
+    line = next(l for l in text.splitlines() if l.startswith("ExecStart="))
+    args = shlex.split(line.partition("=")[2].replace("%%", "%"))
+    caches.add(next(
+        (args[at + 1] if arg == "--cache-dir" else arg.partition("=")[2]
+         for at, arg in enumerate(args)
+         if arg == "--cache-dir" or arg.startswith("--cache-dir=")),
+        os.path.join(os.environ.get("XDG_CACHE_HOME")
+                     or os.path.expanduser("~/.cache"), "rclone")))
+
+
+def fail(error):
+    raise error
+
+
+for cache in caches:
+    root = os.path.join(cache, "vfsMeta")
+    if not os.path.isdir(root):
+        continue
+    for folder, _dirs, names in os.walk(root, onerror=fail):
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                with open(path, encoding="utf-8") as file:
+                    dirty = json.load(file).get("Dirty")
+            except FileNotFoundError:
+                continue
+            except ValueError:          # torn, so nobody can say
+                dirty = True
+            if dirty:
+                print(ascii(os.path.relpath(path, root))[1:-1])
+PY
+}
+
+# Stop here, unless everything is in OneDrive or --force was given.
+all_sent() {
+    local unsent count
+    [ "$FORCE" = 1 ] && return 0
+    if ! unsent="$(unsent_files)"; then
+        bad "could not tell whether every file has been uploaded"
+        note "--force uninstalls anyway"
+        return 1
+    fi
+    [ -z "$unsent" ] && return 0
+    count="$(printf '%s\n' "$unsent" | wc -l)"
+    bad "$count file(s) are not in OneDrive yet:"
+    printf '%s\n' "$unsent" | sed -n '1,5s/^/          /p'
+    if [ "$count" -gt 5 ]; then note "        ... and $((count - 5)) more"; fi
+    note "leave OneDriveUI running until they are uploaded, then try again"
+    note "--force uninstalls anyway; the files stay in rclone's cache folder"
+    return 1
+}
+
+remove_services() {
+    local unit units mounts was_active=()
+    step "Stopping the services"
+    mapfile -t units < <(our_units "$CLIENT_UNIT" 'onedriveui-mount@*.service' \
+                                   onedriveui-rcd.service)
+    mapfile -t mounts < <(our_units 'onedriveui-mount@*.service')
+
+    if [ ${#units[@]} -gt 0 ] && ! systemctl --user show-environment >/dev/null 2>&1
+    then
+        bad "cannot reach your systemd user session, so cannot stop them"
+        note "run this from your desktop session"
+        exit 1
+    fi
+    if ! systemctl --user is-active --quiet "$CLIENT_UNIT" 2>/dev/null \
+            && pgrep -u "$(id -u)" -f \
+               'python[0-9.]* ([^ ]*/onedriveui|-m onedriveui)( |$)' >/dev/null; then
+        bad "OneDriveUI is running; quit it from its tray icon and try again"
+        exit 1
+    fi
+    all_sent || { note "nothing was stopped or removed"; exit 1; }
+
+    for unit in "${units[@]}"; do
+        if systemctl --user is-active --quiet "$unit"; then was_active+=("$unit"); fi
+    done
+    # The client first, or it would bring the mount back.
+    for unit in "${units[@]}"; do
+        if [ "$unit" = onedriveui-rcd.service ]; then continue; fi
+        systemctl --user stop "$unit" || { bad "could not stop $unit"; resume; exit 1; }
+    done
+    # Again: a file may have been saved between the first look and the stop.
+    if [ ${#mounts[@]} -gt 0 ] && ! all_sent; then
+        resume
+        note "nothing was removed, and the services are running again"
+        exit 1
+    fi
+    for unit in "${units[@]}"; do
+        systemctl --user disable --now "$unit" 2>/dev/null \
+            || warn "could not disable $unit"
+        rm -f "$UNITDIR/$unit"
+        ok "removed $unit"
+    done
+    if [ ${#units[@]} -gt 0 ]; then
+        systemctl --user daemon-reload
+    else
+        note "none installed"
+    fi
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/onedriveui.desktop"
+}
+
+resume() {  # start what remove_services stopped; uses its was_active
+    if [ ${#was_active[@]} -gt 0 ]; then
+        systemctl --user start "${was_active[@]}" || warn "could not start them again"
+    fi
+}
+
 uninstall() {
+    # The services, the launcher and the extension belong to one copy. Another
+    # checkout must not take them down.
+    if [ -L "$LINK" ] && [ "$(readlink "$LINK")" != "$VENV/bin/onedriveui" ]; then
+        bad "the installed OneDriveUI is another copy:"
+        say "          $(readlink "$LINK")"
+        note "uninstall it from there; nothing was changed"
+        exit 1
+    fi
+    remove_services
+
     step "Removing the Nautilus extension and the icons"
     if [ -x "$VENV/bin/python" ]; then
         # Not `--uninstall-extension`: that flag deliberately keeps the icons,
@@ -136,7 +281,6 @@ print("  extension and icons removed")
     say "  ~/.config/rclone/rclone.conf   your account and its token"
     say ""
     say "  Nothing here deletes data. To go further, do it deliberately:"
-    say "    systemctl --user disable --now onedriveui.service"
     say "    rm -rf ~/.config/onedriveui ~/.local/share/onedriveui \\"
     say "           ~/.local/state/onedriveui ~/.cache/onedriveui"
     say ""
