@@ -125,7 +125,7 @@ class RecordingPause(StubPause):
     def resume(self, reason=None):
         self.calls.append(("resume", reason))
 
-    def enforce(self, endpoint):
+    def enforce(self, endpoint, *, reason=None):
         self.calls.append(("enforce", endpoint))
         return 3
 
@@ -502,6 +502,7 @@ class TestRestartMount:
         sup = supervisor(store, clock=clock, mountd=mountd)
         drive(sup)
         sup.restart_mount("a test asked")
+        sup._on_mount_health(ACCOUNT.id, MountHealth.STARTING)    # it happens
         mountd._health = MountHealth.DOWN
         drive(sup, 4)
         assert sup.state() is SyncState.UP_TO_DATE
@@ -594,7 +595,7 @@ class TestDo:
         """A missing entry is a button that does nothing, which the user cannot
         tell apart from a slow one."""
         assert set(Supervisor._ACTIONS) == set(RecoveryAction)
-        assert len(RecoveryAction) == 20   # PIN and UNPIN joined in f58e05a
+        assert len(RecoveryAction) == 21
         for method in Supervisor._ACTIONS.values():
             assert callable(getattr(Supervisor, method))
 

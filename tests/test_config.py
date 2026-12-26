@@ -458,11 +458,14 @@ def test_validate_rejects_an_offline_folder_inside_the_sync_root(no_mounts):
         config.validate(cfg)
 
 
-def test_the_default_offline_path_is_disjoint_from_the_default_root(no_mounts):
-    """~/OneDrive-Offline must NOT be considered under ~/OneDrive."""
+def test_an_offline_folder_is_refused_but_not_for_its_default_path(no_mounts):
+    """There is no two-way sync engine to serve it. ~/OneDrive-Offline is still
+    not to be mistaken for something under ~/OneDrive."""
     cfg = valid()
     cfg.account().offline_folder.enabled = True
-    assert config.validate(cfg) == []
+    with pytest.raises(ConfigError, match="no two-way sync engine") as excinfo:
+        config.validate(cfg)
+    assert "offline_folder.local_path" not in str(excinfo.value)
 
 
 def test_validate_rejects_a_max_lock_below_the_hard_minimum(no_mounts):
@@ -691,8 +694,8 @@ def test_dotted_keys_covers_every_field():
     assert "account.sync_root" in keys
     assert "ui.window_geometry" in keys
     assert len(keys) == len(set(keys))
-    # 1 top-level + 11 app + 8 advanced + 9 account scalars + every section key
-    assert len(keys) == 1 + 11 + 8 + 9 + sum(
+    # 1 top-level + 10 app + 8 advanced + 9 account scalars + every section key
+    assert len(keys) == 1 + 10 + 8 + 9 + sum(
         len(config.SECTION_TYPES[name].__dataclass_fields__)
         for name in config.ACCOUNT_SECTIONS)
 

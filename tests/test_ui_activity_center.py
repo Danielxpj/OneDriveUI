@@ -21,11 +21,12 @@ tested at all.
 from __future__ import annotations
 
 import ast
+import os
 from collections import defaultdict
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel
 
@@ -38,8 +39,8 @@ from onedriveui.models import (
     QuotaInfo, RecoveryAction, SyncState, TransferInfo, utcnow_iso,
 )
 from onedriveui.strings import (
-    ACTION_LABEL, DIALOG, FIRST_SYNC_BANNER, MENU, OOBE, SETTINGS, STATUS_LINE,
-    STATUS_SUB, TOAST, status_line, status_sub, toast,
+    ACTION_LABEL, ACTIVITY, DIALOG, FIRST_SYNC_BANNER, MENU, OOBE, SETTINGS,
+    STATUS_LINE, STATUS_SUB, TOAST, status_line, status_sub, toast,
 )
 from onedriveui.ui import fonts, icons, qss, theme
 from onedriveui.ui.activity_center import (
@@ -47,7 +48,7 @@ from onedriveui.ui.activity_center import (
     RESUME_STATES, STATUS_ACTION, ActivityCenter, StatusTables,
     pause_remaining, status_format_args,
 )
-from onedriveui.ui.activity_model import ActivityModel
+from onedriveui.ui.activity_model import ActivityModel, RowKind
 from onedriveui.ui.theme import METRICS, OBJ, SPACING
 from onedriveui.ui.widgets.containers import InfoBarSeverity
 from tests.fakes.fake_services import ACCOUNT, FakeServices, facts_for
@@ -101,6 +102,9 @@ def centre(styled, fake_services):
         window.close()
         window.deleteLater()
     QApplication.instance().processEvents()
+    # `processEvents()` leaves these; every window left over makes each later
+    # change of style sheet slower.
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def render(widget, *, dpr: float = 1.0) -> QImage:
@@ -259,9 +263,11 @@ def test_the_height_is_content_driven_between_its_two_bounds(centre):
     window.model().clear()
     assert window.preferred_height() == ActivityCenter.MIN_HEIGHT
     centre.services.seed_activity(60)
-    assert window.preferred_height() == ActivityCenter.MAX_HEIGHT
+    tallest = window.preferred_height()             # it ends on a whole row
+    assert ActivityCenter.MAX_HEIGHT - METRICS["ac_row_h_2line"] \
+        < tallest <= ActivityCenter.MAX_HEIGHT
     window.adjust_height()
-    assert window.height() == ActivityCenter.MAX_HEIGHT
+    assert window.height() == tallest
 
 
 def test_the_blocks_use_the_frozen_metrics():
@@ -273,8 +279,9 @@ def test_the_blocks_use_the_frozen_metrics():
     assert ActivityCenter.GLYPH == SPACING["l"] == 16
 
 
-def test_the_gear_sits_16_px_in_from_the_right(centre):
-    """MC333940: 'the settings entry point is now in the top right corner'.
+def test_the_header_buttons_end_16_px_in_from_the_right(centre):
+    """MC333940: 'the settings entry point is now in the top right corner'. The
+    way to close a window without a titlebar comes after it.
 
     Measured from the flyout's **content** edge, which is one pixel inside the
     window: the `#Flyout` rule carries a 1 px `SurfaceStrokeColorFlyout` border,
@@ -284,12 +291,15 @@ def test_the_gear_sits_16_px_in_from_the_right(centre):
     window.adjust_height()
     window.show()
     QApplication.instance().processEvents()
+    close = window._close
+    close_right = close.mapTo(window, QPoint(close.width(), 0)).x()
     gear = window.settings_button()
-    gear_right = gear.mapTo(window, QPoint(gear.width(), 0)).x()
+    assert gear.mapTo(window, QPoint(gear.width(), 0)).x() <= \
+        close.mapTo(window, QPoint(0, 0)).x()
     surface = window.surface()
     content_right = surface.mapTo(
         window, QPoint(surface.contentsRect().right() + 1, 0)).x()
-    assert content_right - gear_right == ActivityCenter.INSET
+    assert content_right - close_right == ActivityCenter.INSET
     assert window.width() - content_right == 1           # the flyout's stroke
 
 
@@ -864,11 +874,11 @@ def test_without_a_quota_service_the_storage_comes_from_facts(centre):
 # Actions — Supervisor.do() or the bus, and nothing else
 # ═════════════════════════════════════════════════════════════════════════════
 
-def test_the_footer_is_the_five_documented_commands(centre):
+def test_the_footer_is_the_four_documented_commands(centre):
     window = centre()
     tooltips = [button.toolTip() for button in window.footer_buttons()]
     assert tooltips == [MENU.OPEN_FOLDER, MENU.VIEW_ONLINE, MENU.RECYCLE_BIN,
-                        MENU.SETTINGS, MENU.HELP]
+                        ACTIVITY.HELP]
     assert all(button.accessibleName() for button in window.footer_buttons())
 
 
@@ -898,8 +908,7 @@ def test_settings_and_help_are_navigation_signals(centre):
     window.help_requested.connect(lambda: seen.append("help"))
     window.settings_button().click()
     window.footer_buttons()[3].click()
-    window.footer_buttons()[4].click()
-    assert seen == ["settings", "settings", "help"]
+    assert seen == ["settings", "help"]
     assert centre.services.supervisor.actions == []
 
 
@@ -1279,6 +1288,8 @@ def test_the_contact_sheet_is_written(qapp, monkeypatch, fake_services, tmp_path
     assert sheet.save(str(scratch), "PNG")
     assert scratch.stat().st_size > 0
 
+    if not os.environ.get("ONEDRIVEUI_CONTACT_SHEET"):
+        return          # running the tests must not change the repository
     try:
         CONTACT_SHEET.parent.mkdir(parents=True, exist_ok=True)
         sheet.save(str(CONTACT_SHEET), "PNG")
@@ -1294,10 +1305,13 @@ def test_live_transfers_sort_above_the_history_in_the_flyout(centre, qapp):
     centre.services.seed_activity(5)
     BUS.transfers_updated.emit(list(LIVE_TRANSFERS))
     model = window.model()
+    model.flush()
     assert model.live_count() == len(LIVE_TRANSFERS)
-    assert model.row_at(0).state is ActivityState.INFLIGHT
-    assert model.row_at(0).has_progress()
-    assert model.row_at(len(LIVE_TRANSFERS)).state is ActivityState.DONE
+    rows = [model.row_at(at) for at in range(model.rowCount())
+            if model.kind_at(at) is not RowKind.HEADER]
+    assert rows[0].state is ActivityState.INFLIGHT
+    assert rows[0].has_progress()
+    assert rows[len(LIVE_TRANSFERS)].state is ActivityState.DONE
 
 
 @pytest.mark.slow

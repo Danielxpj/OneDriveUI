@@ -381,7 +381,7 @@ class ActivityCenter(QWidget):
             Injected, never imported: WP-05 is a wave behind this one.
         quota: The frozen `sync.quota.QuotaService` surface, or None to read the
             quota out of `Facts` instead.
-        uploads: The :class:`~onedriveui.sync.uploads.UploadTracker`, for how far
+        uploads: The engine's upload tracker, for how far
             each folder is. None leaves that out.
         status: A :class:`StatusSource`. Defaults to :class:`StatusTables`.
         model: An :class:`~onedriveui.ui.activity_model.ActivityModel` to show.
@@ -1216,8 +1216,7 @@ class ActivityCenter(QWidget):
                 # the headline is two lines up, so the title would be the same
                 # sentence twice — and it is the one label in the bar that does
                 # not wrap, so it is also the one that squeezes the message.
-                # "Sync issues" over "3 files couldn't be synced" says nothing
-                # more either.
+                # Nor does the title of the sync issues say more than their count.
                 summary = ""
             self._apply_banner(summary, body,
                                severity=severity or InfoBarSeverity.INFORMATIONAL,

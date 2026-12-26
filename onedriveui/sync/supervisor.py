@@ -482,9 +482,12 @@ class Supervisor(QObject):
 
         A silent automatic pause is indistinguishable from a broken client, and
         the user has no way to discover the override exists.
+
+        The state says why, not ``facts.policy_pause``: that is only one of the
+        two facts that lead to it.
         """
         nid = (NotificationId.SYNC_PAUSED_METERED
-               if facts.policy_pause is PauseReason.METERED
+               if self._state is SyncState.PAUSED_METERED
                else NotificationId.SYNC_PAUSED_BATTERY)
         self._toast(nid)
 

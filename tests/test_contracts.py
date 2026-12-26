@@ -82,7 +82,8 @@ def test_models_imports_only_the_stdlib():
             roots.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             roots.add(node.module.split(".")[0])
-    assert roots <= {"__future__", "datetime", "dataclasses", "enum", "typing"}, roots
+    assert roots <= {"__future__", "datetime", "dataclasses", "enum", "typing",
+                     "unicodedata"}, roots
     assert "PySide6" not in roots and "gi" not in roots
     assert "onedriveui" not in roots, "models.py must be the bottom of the stack"
 
@@ -1005,7 +1006,7 @@ def test_signal_names_lists_exactly_the_declared_signals():
     declared = {name for name, value in vars(EventBus).items()
                 if isinstance(value, Signal)}
     assert declared == set(SIGNAL_NAMES)
-    assert len(SIGNAL_NAMES) == len(set(SIGNAL_NAMES)) == 33
+    assert len(SIGNAL_NAMES) == len(set(SIGNAL_NAMES)) == 30
 
 
 @pytest.mark.parametrize("name", SIGNAL_NAMES)

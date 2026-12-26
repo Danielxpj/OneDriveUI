@@ -558,10 +558,12 @@ class TestStatusText:
 # ═════════════════════════════════════════════════════════════════════════════
 
 class TestEnsureMounted:
-    def test_it_writes_enables_and_starts_the_unit(self, controller, systemd,
-                                                   account, fake_mounts, qapp):
+    def test_it_writes_enables_and_restarts_the_unit(self, controller, systemd,
+                                                     account, fake_mounts, qapp):
+        """`start` is a no-op on a unit systemd counts as active, which would
+        leave the old rclone on a port nobody asks any more."""
         controller.ensure_mounted(account)
-        assert systemd.verbs == ["write_unit", "daemon_reload", "enable", "start"]
+        assert systemd.verbs == ["write_unit", "daemon_reload", "enable", "restart"]
         unit = MountController.unit_name(account)
         assert "Type=notify" in systemd.units[unit]
 
@@ -597,7 +599,7 @@ class TestEnsureMounted:
                             lambda p, **kw: cleared.append(str(p)) or True)
         controller.ensure_mounted(account)
         assert cleared == [str(mountpoint)]
-        assert "start" in systemd.verbs
+        assert "restart" in systemd.verbs
 
     def test_the_mountpoint_is_created_if_absent(self, controller, account,
                                                  fake_mounts, qapp):

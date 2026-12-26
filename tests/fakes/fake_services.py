@@ -656,7 +656,7 @@ class FakePauseManager(QObject):
     def until(self) -> _dt.datetime | None:
         return self._until
 
-    def enforce(self, ep: Any = None) -> int:
+    def enforce(self, ep: Any = None, *, reason: Any = None) -> int:
         """Push every queued upload past the pause deadline; returns the count."""
         self.calls.append(("enforce", {}))
         if self._reason is PauseReason.NONE:

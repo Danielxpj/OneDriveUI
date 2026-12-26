@@ -254,6 +254,7 @@ class TestRestore:
         moves: list[tuple[str, str]] = []
         monkeypatch.setattr(ops, "movefile",
                             lambda sf, sr, df, dr, **kw: moves.append((sr, dr)))
+        monkeypatch.setattr(ops, "stat", lambda *a, **kw: None)     # nothing there
         bin_ = TrashBin(ACCOUNT, endpoint=lambda: ENDPOINT, writer=store)
         entry = bin_.soft_delete("Docs/a.txt")
         store.flush()
@@ -261,6 +262,21 @@ class TestRestore:
         assert bin_.restore_from_trash(entry.id) is True
         assert moves[-1][1] == "Docs/a.txt"
         assert moves[-1][0] == entry.trash_path
+
+    def test_it_never_overwrites_a_newer_file(self, qapp, store, monkeypatch):
+        """`movefile` replaces its destination without asking."""
+        moves: list[tuple[str, str]] = []
+        monkeypatch.setattr(ops, "movefile",
+                            lambda sf, sr, df, dr, **kw: moves.append((sr, dr)))
+        monkeypatch.setattr(ops, "stat", lambda fs, path, **kw:
+                            object() if path == "Docs/a.txt" else None)
+        bin_ = TrashBin(ACCOUNT, endpoint=lambda: ENDPOINT, writer=store)
+        entry = bin_.soft_delete("Docs/a.txt")
+        store.flush()
+
+        assert bin_.restore_from_trash(entry.id) is True
+        assert moves[-1][1] != "Docs/a.txt"
+        assert moves[-1][1].startswith("Docs/")
 
     def test_an_unknown_id_is_not_a_crash(self, qapp, store):
         bin_ = TrashBin(ACCOUNT, endpoint=lambda: ENDPOINT, writer=store)

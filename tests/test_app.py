@@ -19,6 +19,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -55,7 +56,9 @@ def ext_namespace() -> dict:
                  and ast.dump(node).find("require_version") >= 0)
         and not isinstance(node, ast.ClassDef)
     ]
-    namespace: dict = {}
+    # The one constant that asks GLib for a directory.
+    namespace: dict = {"GLib": types.SimpleNamespace(
+        get_user_cache_dir=lambda: str(paths.cache_dir().parent))}
     exec(compile(tree, str(EXT_PATH), "exec"), namespace)   # noqa: S102
     return namespace
 

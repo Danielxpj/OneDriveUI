@@ -21,6 +21,7 @@ import ast
 import pathlib
 
 import pytest
+from PySide6.QtWidgets import QSystemTrayIcon
 
 from onedriveui.constants import SPINNER_FRAME_MS
 from onedriveui.models import (
@@ -187,17 +188,14 @@ class TestMenu:
         assert menu_labels(tray)[0] == MENU.OPEN_ACTIVITY
         assert tray._menu.defaultAction().text() == MENU.OPEN_ACTIVITY
 
-    def test_the_activated_signal_is_never_relied_on(self):
-        """It does not arrive under the AppIndicator extension, and relying on
-        it produces an icon that appears to do nothing when clicked."""
-        source = (REPO_ROOT / "onedriveui" / "ui" / "tray.py").read_text(
-            encoding="utf-8")
-        tree = ast.parse(source)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr == "activated":
-                if isinstance(node.value, ast.Attribute) and \
-                        node.value.attr == "_item":
-                    pytest.fail("tray.py connects QSystemTrayIcon.activated")
+    def test_a_double_click_opens_the_activity_center(self, qapp, bus_spy):
+        """On GNOME only a double click arrives, as `Trigger`; a single one opens
+        the menu. Hence the first test of this class."""
+        tray = TrayItem(ACCOUNT)
+        opened = []
+        tray.activity_requested.connect(lambda *a: opened.append(True))
+        tray._item.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+        assert opened == [True]
 
     def test_the_menu_carries_no_widget_actions(self, qapp):
         """`QWidgetAction` exports as an empty, clickable, blank row — not as a
@@ -410,14 +408,10 @@ class TestNotices:
         centre._on_state_changed(SyncState.SYNCING, SyncState.UP_TO_DATE, facts())
         assert notifier.toasts == [NotificationId.SYNC_COMPLETE]
 
-    def test_errors_banner_beneath_a_busy_state(self, qapp):
-        """Both facts are visible at once, which is what Windows does and the
-        only arrangement in which neither hides the other."""
-        centre = self.centre()
-        notice = centre.banner_for(SyncState.SYNCING, facts(transfers_active=2,
-                                                            issues_error=3))
-        assert notice is not None
-        assert RecoveryAction.RETRY in [a for a, _label in notice.actions]
+    def test_sync_issues_are_left_to_the_activity_center(self, qapp):
+        """It shows them itself, with a count that is always current."""
+        assert self.centre().banner_for(
+            SyncState.SYNCING, facts(transfers_active=2, issues_error=3)) is None
 
     def test_a_full_drive_cannot_be_dismissed(self, qapp):
         """Closing it would leave a client that looks healthy and silently syncs
@@ -430,8 +424,9 @@ class TestNotices:
 
     def test_an_ordinary_notice_can_be_dismissed(self, qapp):
         centre = self.centre()
-        centre.set_banner(centre.banner_for(SyncState.WARNING,
-                                            facts(issues_error=1)))
+        centre.set_banner(centre.banner_for(SyncState.INFO_NOTICE,
+                                            facts(info_notice="12 GB unused")))
+        assert centre.banner() is not None
         assert centre.dismiss() is True
         assert centre.banner() is None
 
@@ -439,14 +434,15 @@ class TestNotices:
         """The user dismissed a previous occurrence; a new one is new
         information."""
         centre = self.centre()
-        centre.set_banner(centre.banner_for(SyncState.WARNING,
-                                            facts(issues_error=1)))
+        centre.set_banner(centre.banner_for(SyncState.INFO_NOTICE,
+                                            facts(info_notice="12 GB unused")))
+        assert centre.banner() is not None
         centre.dismiss()
         centre._on_issue_raised(SyncIssue(
-            account_id=ACCOUNT.id, code=IssueCode.UPLOAD_FAILED,
-            severity=IssueSeverity.ERROR, title="x"))
-        centre.set_banner(centre.banner_for(SyncState.WARNING,
-                                            facts(issues_error=1)))
+            account_id=ACCOUNT.id, code=IssueCode.ORPHANED_CACHE,
+            severity=IssueSeverity.INFO, title="x"))
+        centre.set_banner(centre.banner_for(SyncState.INFO_NOTICE,
+                                            facts(info_notice="12 GB unused")))
         assert centre.banner() is not None
 
     def test_an_automatic_pause_toasts_without_a_banner(self, qapp):

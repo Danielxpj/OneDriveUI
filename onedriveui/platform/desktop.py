@@ -122,9 +122,9 @@ MAIN_CATEGORIES: Final[frozenset[str]] = frozenset({
 #: refines it. Exactly one main category — see `assert_one_main_category()`.
 CATEGORIES: Final[tuple[str, ...]] = ("Network", "FileTransfer")
 
-#: Search terms GNOME's overview matches against.
+#: Search terms GNOME's overview matches against, besides the name.
 KEYWORDS: Final[tuple[str, ...]] = (
-    "onedrive", "cloud", "sync", "rclone", "microsoft", "backup",
+    "cloud", "sync", "rclone", "microsoft", "backup",
 )
 
 #: Microsoft's deep-link scheme, so `odopen://` URLs reach us.

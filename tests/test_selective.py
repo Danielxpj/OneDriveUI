@@ -1,8 +1,8 @@
 """WP-08 — `sync/selective.py` and `sync/browse.py`.
 
-The headline property: **a failed resync prunes nothing.** The order is write
-filters, resync, then prune, and getting it backwards means a failed resync has
-already destroyed the local copies of files that are still fine in the cloud.
+The headline property: **a selection that was not saved prunes nothing.** The
+order is save, then prune; backwards, a failure to save has already taken the
+local copies of folders that are still wanted.
 
 The second: the prune goes to the freedesktop trash. Unticking a folder in a
 settings dialog is not a delete confirmation.
@@ -24,7 +24,7 @@ import pytest
 from onedriveui import paths
 from onedriveui.data import db, repo_files
 from onedriveui.data.writer import DbWriter
-from onedriveui.errors import RcError, SafetyRefusal
+from onedriveui.errors import RcError
 from onedriveui.models import (
     AccountInfo,
     JobHandle,
@@ -110,30 +110,36 @@ class TestApply:
         selective.apply(["Photos"], prune=False)
         assert selective.excluded() == ["Photos"]
 
-    def test_a_failed_resync_prunes_nothing(self, qapp, account, store):
-        """The whole reason for the ordering. Pruning first means a failed
-        resync has already destroyed local copies of files that are still
-        perfectly fine in the cloud."""
+    def test_a_selection_that_was_not_saved_prunes_nothing(
+            self, qapp, account, store, monkeypatch):
+        """The whole reason for the ordering. Pruning first would take the local
+        copies of folders that are, as far as the client knows, still wanted."""
+        def refuse(*a, **kw):
+            raise OSError("disk full")
+
         root = Path(account.sync_root)
         before = tree_hash(root)
+        monkeypatch.setattr(repo_files, "replace_excluded", refuse)
+        with pytest.raises(OSError):
+            SelectiveSync(account, writer=store).apply(["Photos"])
+        assert tree_hash(root) == before
+
+    def test_on_a_mount_it_frees_copies_and_never_deletes(
+            self, qapp, account, store, monkeypatch):
+        """There, moving a folder to the trash would delete it from OneDrive."""
+        root = Path(account.sync_root)
+        before = tree_hash(root)
+        evicted = []
+        monkeypatch.setattr(paths, "is_under_fuse_mount",
+                            lambda path: Path(path).is_relative_to(root))
         selective = SelectiveSync(account, writer=store,
-                                  resync=lambda acc: RunVerdict.CRITICAL_SOFT)
-        with pytest.raises(SafetyRefusal) as excinfo:
-            selective.apply(["Photos"])
-        assert excinfo.value.invariant == "I11"
+                                  evict=lambda path: evicted.append(path) or 300)
+        result = selective.apply(["Photos"])
+        assert evicted == ["Photos"]
+        assert result.bytes_freed == 300
         assert tree_hash(root) == before
 
-    def test_a_missing_resync_runner_commits_nothing(self, qapp, account, store):
-        """A filters change without a resync locks the account out of syncing
-        (invariant I11), so it is refused rather than half-done."""
-        root = Path(account.sync_root)
-        before = tree_hash(root)
-        selective = SelectiveSync(account, writer=store, resync=None)
-        with pytest.raises(SafetyRefusal):
-            selective.apply(["Photos"])
-        assert tree_hash(root) == before
-
-    def test_a_successful_resync_prunes(self, qapp, account, store):
+    def test_a_saved_selection_prunes(self, qapp, account, store):
         selective = SelectiveSync(account, writer=store,
                                   resync=lambda acc: RunVerdict.OK)
         result = selective.apply(["Photos"])
@@ -154,19 +160,16 @@ class TestApply:
         selective.apply(["Photos"], prune=False)
         assert (Path(account.sync_root) / "Photos" / "a.jpg").exists()
 
-    def test_an_unchanged_selection_does_not_resync(self, qapp, account, store):
-        """A settings save that changed nothing must not force a full resync."""
+    def test_an_unchanged_selection_does_not_restart_the_mount(
+            self, qapp, account, store):
+        """A settings save that changed nothing must not close open files."""
         calls: list[str] = []
-
-        def resync(acc):
-            calls.append("resync")
-            return RunVerdict.OK
-
-        selective = SelectiveSync(account, writer=store, resync=resync)
+        selective = SelectiveSync(account, writer=store,
+                                  remount=lambda: calls.append("remount") or True)
         selective.apply(["Photos"])       # the first write is a real change
-        assert calls == ["resync"]
+        assert calls == ["remount"]
         selective.apply(["Photos"])       # the same selection again
-        assert calls == ["resync"]
+        assert calls == ["remount"]
 
     def test_the_selection_is_persisted(self, qapp, account, store):
         selective = SelectiveSync(account, writer=store,
@@ -249,13 +252,13 @@ class TestMountExcludes:
         """A folder filtered out of bisync but still visible through the mount
         is a folder the user can open, edit and expect to sync."""
         rules = SelectiveSync(account, writer=store).as_mount_excludes(["Photos"])
-        assert rules == [filters.exclude_rule("Photos")]
+        assert rules == list(filters.exclude_rules("Photos"))
 
     def test_it_reads_the_database_when_not_given_a_list(self, qapp, account, store):
         repo_files.set_selection(account.id, "Photos", False, writer=store)
         store.flush()
-        assert SelectiveSync(account, writer=store).as_mount_excludes() == [
-            filters.exclude_rule("Photos")]
+        assert SelectiveSync(account, writer=store).as_mount_excludes() == list(
+            filters.exclude_rules("Photos"))
 
 
 class TestExcludeOne:

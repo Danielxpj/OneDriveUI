@@ -129,6 +129,11 @@ def literal_strings(path: pathlib.Path) -> list[tuple[int, str]]:
             for child in ast.walk(node):
                 if isinstance(child, ast.Constant):
                     skip.add(id(child))
+        # What an exception says goes to the journal; the user reads `strings.py`.
+        if isinstance(node, ast.Raise) and node.exc is not None:
+            for child in ast.walk(node.exc):
+                if isinstance(child, ast.Constant):
+                    skip.add(id(child))
         # Assertion messages are for the developer who broke the invariant.
         if isinstance(node, ast.Assert) and node.msg is not None:
             for child in ast.walk(node.msg):
@@ -171,14 +176,15 @@ def test_no_user_facing_literal_outside_strings(relative):
 
 class TestSettingsWindow:
 
-    def test_microsofts_four_sections_in_microsofts_order(self, qapp, cfg):
+    def test_microsofts_sections_in_microsofts_order_and_rclone(self, qapp, cfg):
         """A user arriving from Windows should not have to learn where anything
-        is."""
+        is. The engine's own page is the one Windows does not have."""
         assert [key for key, _label, _glyph in NAV_ITEMS] == \
-            ["sync", "account", "notifications", "about"]
+            ["sync", "account", "notifications", "rclone", "about"]
         assert [label for _k, label, _g in NAV_ITEMS] == [
             SETTINGS.NAV_SYNC, SETTINGS.NAV_ACCOUNT,
-            SETTINGS.NAV_NOTIFICATIONS, SETTINGS.NAV_ABOUT]
+            SETTINGS.NAV_NOTIFICATIONS, SETTINGS.NAV_RCLONE,
+            SETTINGS.NAV_ABOUT]
 
     def test_the_nav_and_the_pages_agree(self):
         assert [k for k, _l, _g in NAV_ITEMS] == [k for k, _cls in PAGES]
@@ -186,7 +192,7 @@ class TestSettingsWindow:
     def test_it_builds_every_page(self, qapp, cfg):
         window = SettingsWindow(ACCOUNT, config=cfg)
         assert sorted(window._pages) == ["about", "account", "notifications",
-                                         "sync"]
+                                         "rclone", "sync"]
 
     def test_there_is_no_ok_button(self, qapp, cfg):
         """Immediate apply. A settings window with an Apply button is one that

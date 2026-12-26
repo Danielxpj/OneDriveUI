@@ -13,12 +13,8 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 ## Lo que queda
 
 1. **Las 24 h de estrés de M6**, sin pérdida de datos, y cada invariante con su test.
-2. **Tests desactualizados.** La suite no se ha ejecutado con los últimos cambios. Hay tests que
-   describen un comportamiento que ya no existe: `tests/test_selective.py` todavía exige el
-   `--resync` de bisync, que se borró, y que sin él "Elegir carpetas" se niegue a guardar;
-   `tests/test_ui_settings.py` espera cuatro secciones en Configuración y hay cinco; y dos tests de
-   `TestMountExcludes` en `tests/test_selective.py` esperan una regla por elemento excluido y ahora
-   son dos, una de fichero y otra de carpeta.
+2. **La suite pasa entera** (25 de diciembre de 2026), salvo los tests marcados `live` y seis del llavero,
+   que necesitan la sesión real y no se han ejecutado.
 3. **"Elegir carpetas" está sin probar contra un montaje real**, y sin tests propios para lo nuevo:
    Guardar desactivado hasta que llega el listado, las exclusiones anidadas que el diálogo no
    muestra, y el reinicio del montaje que espera a que terminen las subidas.
@@ -45,13 +41,9 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
     inicio completo: asistente, inicio de sesión, cuenta guardada y motor en marcha.
 12. **Movimientos y borrados** sólo se registran en las carpetas vigiladas: los dos primeros niveles y las que
     se abren en Nautilus. Lo hecho en otro equipo o desde una terminal en otra carpeta no sale.
-13. **El Centro de actividad nuevo está sin probar en la sesión real y sus tests están desfasados.** Sólo
+13. **El Centro de actividad nuevo está sin probar en la sesión real.** Sólo
     se ha dibujado con datos inventados y sin pantalla. Falta ver en GNOME Wayland dónde se abren la
-    ventana y sus menús, "Open file" a través del portal, y una ráfaga real de miles de ficheros. En
-    `tests/test_ui_activity_center.py` hay tests que esperan cinco botones en el pie, filas sin
-    encabezados y que los cambios lleguen sin `model().flush()`; en `tests/test_ui_tray.py`, dos que
-    esperan de `NoticeCenter` el aviso de errores de sincronización, que ahora pone la ventana; y
-    `tests/test_supervisor.py` cuenta 20 acciones y hay 21. El README y las capturas de `docs/` enseñan
+    ventana y sus menús, "Open file" a través del portal, y una ráfaga real de miles de ficheros. El README y las capturas de `docs/` enseñan
     la ventana anterior.
 
 ---
