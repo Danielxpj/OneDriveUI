@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from onedriveui.strings import SETTINGS
+from onedriveui.ui.dialogs.base import disable_with_reason
 from onedriveui.ui.pages.base import RESTART_REQUIRED_KEYS, SettingsPage
 from onedriveui.ui.theme import SPACING
 from onedriveui.ui.widgets.containers import (
@@ -204,10 +205,24 @@ class RclonePage(SettingsPage):
             expander.add_row(self._labelled(self._mark(label, dotted),
                                             self._text(dotted)))
         for label, dotted in switches:
-            expander.add_row(self._labelled(self._mark(label, dotted),
-                                            self._switch(dotted)))
+            switch = self._switch(dotted)
+            if dotted == "mount.allow_other" and not self._allow_other_works():
+                switch.blockSignals(True)       # shown off, not switched off
+                switch.setChecked(False)
+                switch.blockSignals(False)
+                disable_with_reason(switch, SETTINGS.RC_ALLOW_OTHER_WHY)
+                label = f"{label}\n{SETTINGS.RC_ALLOW_OTHER_WHY}"
+                expander.add_row(self._labelled(label, switch))
+                continue
+            expander.add_row(self._labelled(self._mark(label, dotted), switch))
         self._cards[key] = expander
         return expander
+
+    @staticmethod
+    def _allow_other_works() -> bool:
+        from onedriveui.rc.mountd import allow_other_permitted
+
+        return allow_other_permitted()
 
     def _transfers_group(self) -> QWidget:
         """The transfer knobs, plus the one that is a float."""

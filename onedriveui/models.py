@@ -935,6 +935,8 @@ class Facts:
     checks_active: int = 0
     uploads_queued: int = 0
     uploads_in_progress: int = 0
+    transfer_bytes: int = 0               # moved so far, over transfers_active
+    transfer_size: int = 0                # their total; 0 when any is unknown
     errored_files: int = 0
     out_of_space: bool = False
     pin_jobs_active: int = 0
@@ -957,7 +959,20 @@ class Facts:
 
     @property
     def transferring_count(self) -> int:
-        return self.transfers_active + self.uploads_in_progress
+        """Files moving now. An upload is in both sources, so not their sum."""
+        return max(self.transfers_active, self.uploads_in_progress)
+
+    @property
+    def transfer_fraction(self) -> float | None:
+        """How far along the transfer is, or ``None`` when that is not known.
+
+        Only for a single file with nothing queued. With several, the files that
+        finish leave the sum and the figure would run backwards.
+        """
+        if (self.transferring_count != 1 or self.uploads_queued
+                or self.transfer_size <= 0):
+            return None
+        return min(1.0, self.transfer_bytes / self.transfer_size)
 
 
 @dataclass(frozen=True, slots=True)

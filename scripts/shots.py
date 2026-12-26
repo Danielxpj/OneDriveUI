@@ -132,17 +132,27 @@ def build_board(size: tuple[int, int], *, dark: bool, dpr: float):
     return image, painter
 
 
-def grab(app, build, *, dpr: float):
-    """Build a window, let it settle, and photograph it."""
+def grab(app, build, *, dpr: float, size: tuple[int, int] | None = None):
+    """Build a window, let it settle, and photograph it.
+
+    `size` is for a window that fits itself to the screen: the offscreen one is
+    smaller than anybody's.
+    """
     import preview
 
     widget = build()
     widget.show()
+    if size is not None:
+        widget.resize(*size)
     preview.settle(app, 500)
     shot = widget.grab().toImage()
     widget.hide()
     widget.deleteLater()
     return shot
+
+
+#: The Activity Center in the hero, narrowed so that Settings stays readable.
+FLYOUT = (480, 620)
 
 
 def hero(app, *, dark: bool, dpr: float):
@@ -157,7 +167,7 @@ def hero(app, *, dark: bool, dpr: float):
     import preview
 
     settings = grab(app, preview.WINDOWS["settings"], dpr=dpr)
-    flyout = grab(app, preview.WINDOWS["activity"], dpr=dpr)
+    flyout = grab(app, preview.WINDOWS["activity"], dpr=dpr, size=FLYOUT)
 
     sw, sh = settings.width() / dpr, settings.height() / dpr
     fw, fh = flyout.width() / dpr, flyout.height() / dpr
@@ -212,7 +222,7 @@ def trim(image, *, dpr: float, pad: int = 6):
     """Crop the fully transparent border off `image`, keeping `pad` around it.
 
     A dialog is grabbed as the whole widget, and most of that widget is the
-    transparent margin its shadow needs — `mass_delete` is a 230 px card in a
+    transparent margin its shadow needs — one is a 230 px card in a
     514 px image. Composing those untrimmed leaves a board that is two thirds
     empty and looks like a layout mistake.
 
@@ -341,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
             f"shot-states-{suffix}.png": lambda: states(
                 app, dark=dark, dpr=args.dpr),
             f"shot-dialogs-{suffix}.png": lambda: row(
-                app, ["mass_delete", "free_up", "resync"],
+                app, ["stop_syncing", "free_up", "resync"],
                 dark=dark, dpr=args.dpr, align="centre"),
         }
         for name, make in boards.items():

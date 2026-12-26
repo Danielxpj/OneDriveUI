@@ -3,15 +3,13 @@
 Every dialog here stands between the user and something that cannot be undone
 by clicking again, and all of them are built the same way:
 
-**The primary button is the recoverable choice.** "Delete these 4 231 items?"
-has **"Restore files"** as its accent button, not "Delete them". Windows makes
-the same inversion, and the reason is the same on both: the primary button is
-what Return presses, what muscle memory presses, and what somebody who has
-stopped reading presses. So it has to be the answer they can come back from.
+**The primary button is the recoverable choice.** It is what Return presses,
+what muscle memory presses, and what somebody who has stopped reading presses.
+So it has to be the answer they can come back from.
 
-**Silence is not consent.** These dialogs cannot be dismissed with Escape, and
-the mass-delete one carries Microsoft's seven-day note verbatim — if nobody
-answers, the files are **not** deleted.
+There is no mass-delete dialog. Only a two-way sync engine can stop half way and
+ask; here a deletion is already in OneDrive's recycle bin when it is seen, and
+the Activity Center's row for it leads there.
 
 **A resync says what a resync does.** The single most misunderstood operation in
 rclone: ``--resync`` only ever *copies*. Run casually it resurrects every file
@@ -29,48 +27,8 @@ from onedriveui.models import DialogKey
 from onedriveui.strings import DIALOG, t
 from onedriveui.ui.dialogs.base import BaseDialog, DialogResult, DialogSpec
 
-__all__ = ["MassDeleteDialog", "FirstDeleteDialog", "ResyncDialog",
+__all__ = ["FirstDeleteDialog", "ResyncDialog",
            "UnlinkDialog", "ResetDialog", "StopBackupDialog"]
-
-
-class MassDeleteDialog(BaseDialog):
-    """"Delete these N items?" — with **"Restore files"** as the primary button.
-
-    Args:
-        count: How many items were deleted in the cloud.
-        parent: Qt parent.
-
-    The inversion is the whole point. This dialog appears when something deleted
-    thousands of files and we cannot tell whether it was the user tidying up or
-    a drive that went away, so the button that Return presses has to be the one
-    that keeps the files. Making "Delete them" primary would turn a moment of
-    inattention into an unrecoverable one.
-
-    It also cannot be dismissed. Escape resolving this to "the deletion goes
-    ahead" is the exact failure the seven-day policy exists to prevent.
-    """
-
-    def __init__(self, count: int, parent: QWidget | None = None) -> None:
-        super().__init__(DialogSpec(
-            title=t(DIALOG.MASS_DELETE_TITLE, n=count),
-            body=t(DIALOG.MASS_DELETE_BODY, n=count),
-            # Primary = the recoverable answer.
-            primary=DIALOG.MASS_DELETE_NO,
-            secondary=DIALOG.MASS_DELETE_YES,
-            footnote=DIALOG.MASS_DELETE_TIMEOUT,
-            dismissible=False,
-        ), parent)
-        self.count = count
-
-    def wants_delete(self) -> bool:
-        """True only if the user explicitly chose to delete.
-
-        Note which way round this is: the *secondary* button means delete.
-        """
-        return self.result_choice is DialogResult.SECONDARY
-
-    def wants_restore(self) -> bool:
-        return self.result_choice is not DialogResult.SECONDARY
 
 
 class FirstDeleteDialog(BaseDialog):

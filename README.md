@@ -347,12 +347,12 @@ Fifteen hard invariants are enforced in code by `onedriveui/rc/guards.py`, which
 
 The full table, with the failure each one prevents, is §3 of `docs/ARCHITECTURE.md`.
 
-It shows in the dialogs. When four thousand files vanish from the cloud, the accent button — the one
-a hurried person hits — says **Restore files**. The destructive answer is never the default:
+It shows in the dialogs. The accent button — the one a hurried person hits — is always the answer you
+can come back from:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/shot-dialogs-dark.png">
-  <img alt="Three dialogs: the mass-delete confirmation with Restore files as the primary button, Free up disk space, and Reset sync" src="docs/shot-dialogs-light.png">
+  <img alt="Three dialogs: Stop syncing an item with Cancel as the primary button, Free up disk space, and Reset sync" src="docs/shot-dialogs-light.png">
 </picture>
 
 ---
@@ -409,8 +409,8 @@ scripts/shots.py                                 # the screenshots in this READM
 scripts/gallery.py                               # the widget-kit contact sheet
 ```
 
-Every window above is built with stub services, so the mass-delete dialog can be looked at without
-deleting four thousand files, and the README's screenshots are of the same windows the application
+Every window above is built with stub services, so each one can be looked at without an account, and
+the README's screenshots are of the same windows the application
 opens — there is no prettier second construction that exists only for the picture.
 
 <details>

@@ -1158,7 +1158,6 @@ REMOTE_VERSIONS_DIR = ".onedriveui-versions"
 # ── web deep-links ──────────────────────────────────────────────────────────
 WEB_ROOT = "https://onedrive.live.com/"
 WEB_RECYCLE_BIN = "https://onedrive.live.com/?id=recyclebin"
-WEB_RESTORE = "https://onedrive.live.com/RestoreYourOneDrive"
 WEB_GET_MORE_STORAGE = "https://www.microsoft.com/microsoft-365/onedrive/compare-onedrive-plans"
 
 # ── Windows 11 metrics reproduced verbatim ──────────────────────────────────

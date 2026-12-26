@@ -57,6 +57,12 @@ class ActivityFeedView(QWidget):
     #: Show this file in its folder, or open this folder. "" is the sync folder.
     reveal_requested = Signal(str)
     copy_requested = Signal(str)
+    #: Transfer this file again; True when it was the download that failed.
+    retry_requested = Signal(str, bool)
+    #: Leave this item out of the folder on this device.
+    stop_syncing_requested = Signal(str)
+    #: Open OneDrive's recycle bin, where a deleted item is.
+    recycle_bin_requested = Signal()
 
     #: The search box, the gap, the filters, and the line under them.
     TOOLBAR_H: int = METRICS["textbox_h"] + SPACING["xs"] + METRICS["button_h"] + 1
@@ -343,10 +349,8 @@ class ActivityFeedView(QWidget):
     def menu_for(self, row: int) -> QMenu:
         """What can be done with a row.
 
-        Two things are missing on purpose. "Try again" is not something the
-        engine can do for one file: it only closes the issue. And no service
-        knows a file's own web address, so "View online" stays in the footer,
-        where it opens the whole OneDrive.
+        "View online" is missing on purpose: no service knows a file's own web
+        address, so it stays in the footer, where it opens the whole OneDrive.
         """
         model = self._model
         kind, path = model.kind_at(row), model.path_at(row)
@@ -370,12 +374,20 @@ class ActivityFeedView(QWidget):
             menu.addSeparator()
 
         event = members[0] if members else model.event_at(row)
+        if kind is RowKind.PROBLEM and event is not None:
+            failed_download = event.direction == "down"
+            add(ACTION_LABEL[RecoveryAction.RETRY],
+                lambda: self.retry_requested.emit(path, failed_download))
+            add(ACTION_LABEL[RecoveryAction.STOP_SYNCING_ITEM],
+                lambda: self.stop_syncing_requested.emit(path))
+            menu.addSeparator()
         is_folder = (event is not None and event.is_dir
                      or bool(members) and path != (event.rel_path or event.name))
         gone = event is not None and event.verb is ActivityVerb.DELETED
         if gone and not is_folder:
             add(ACTIVITY.OPEN_FOLDER,
                 lambda: self.reveal_requested.emit(path.rpartition("/")[0]))
+            add(ACTIVITY.RESTORE, self.recycle_bin_requested.emit)
         elif is_folder:
             add(ACTIVITY.OPEN_FOLDER, lambda: self.reveal_requested.emit(path))
         else:

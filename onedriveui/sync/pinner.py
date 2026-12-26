@@ -133,6 +133,8 @@ class Pinner(QObject):
     """
 
     progress = Signal(str, int, int)
+    #: ``(rel_path, arrived)``: a hydration ended, on whichever thread ran it.
+    _ended = Signal(str, bool)
 
     #: Concurrent hydrations. Equal to `MAX_TRANSFERS`, and for the same reason:
     #: beyond four parallel streams OneDrive starts returning HTTP 429, and a
@@ -161,6 +163,14 @@ class Pinner(QObject):
         self._run = run
         self._active: dict[str, bool] = {}
         self._cancelled: set[str] = set()
+        #: Files waiting for one of the three places, in order. The pins on disk
+        #: are the lasting record; :meth:`resume` refills this after a restart.
+        self._waiting: dict[str, None] = {}
+        self._filling = False
+        #: Pinned folder -> its files still to come.
+        self._folders: dict[str, set[str]] = {}
+        # Delivered on this object's thread, whichever thread emits it.
+        self._ended.connect(self._on_ended)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Pinning
@@ -182,8 +192,65 @@ class Pinner(QObject):
                            writer=self._writer)
         self._cancelled.discard(rel_path)
         self._emit_state(rel_path, FileState.PINNED)
-        for target in self._expand(rel_path, recursive):
-            self._start_hydration(target)
+        self._in_background(
+            lambda: self._expand(rel_path, recursive),
+            lambda targets: self._fetch(rel_path, targets))
+
+    def resume(self) -> None:
+        """Go on with what an earlier run was asked to keep and did not finish."""
+        try:
+            todo = [pin.rel_path
+                    for pin in repo_files.unsatisfied_pins(self.account.id)]
+        except Exception:  # noqa: BLE001 - not worth failing a start-up
+            log.error("could not read the pin table", exc_info=True)
+            return
+        if not todo:
+            return
+        log.info("resuming %d unfinished downloads", len(todo))
+
+        def expand() -> list[tuple[str, list[str]]]:
+            return [(rel, self._expand(rel, True)) for rel in todo]
+
+        def fetch(found: list[tuple[str, list[str]]]) -> None:
+            for rel, targets in found:
+                self._fetch(rel, targets)
+
+        self._in_background(expand, fetch)
+
+    def download(self, rel_path: str) -> None:
+        """Fetch one file now, without promising to keep it."""
+        self._fetch(rel_path, [rel_path])
+
+    def _in_background(self, work: Any, done: Any) -> None:
+        if self._run is None:
+            done(work())
+        else:
+            self._run(work, done)
+
+    def _fetch(self, rel_path: str, targets: list[str]) -> None:
+        """Queue the files of one pin, which is satisfied once all have arrived."""
+        if targets != [rel_path]:
+            if not targets:
+                repo_files.mark_pin_satisfied(self.account.id, rel_path,
+                                              writer=self._writer)
+                return
+            self._folders[rel_path] = set(targets)
+        for target in targets:
+            self._cancelled.discard(target)
+            if target not in self._active:
+                self._waiting[target] = None
+        self._fill()
+
+    def _forget(self, rel_path: str) -> None:
+        """Drop what is still waiting for a pin that has been taken back."""
+        beneath = rel_path.rstrip("/") + "/"
+        self._folders.pop(rel_path, None)
+        for target in [t for t in self._waiting
+                       if t == rel_path or t.startswith(beneath)]:
+            del self._waiting[target]
+        for target in self._active:
+            if target == rel_path or target.startswith(beneath):
+                self._cancelled.add(target)
 
     def unpin(self, rel_path: str, *, recursive: bool = False) -> None:
         """Stop keeping an item on this device. **Does not delete it.**
@@ -193,11 +260,12 @@ class Pinner(QObject):
         and conflating them would make "I don't need this pinned any more"
         silently take the file offline.
         """
+        self._forget(rel_path)
         repo_files.clear_pin(self.account.id, rel_path, writer=self._writer)
         self._emit_state(rel_path, FileState.LOCAL)
         if recursive:
-            for target in self._expand(rel_path, True):
-                repo_files.clear_pin(self.account.id, target, writer=self._writer)
+            # From the pins themselves: walking the folder would ask OneDrive.
+            self._clear_pins_beneath(rel_path)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Freeing
@@ -273,38 +341,62 @@ class Pinner(QObject):
             return 0
         if freed is None:
             return 0
-        # The pins inside a folder too, or the next sweep downloads them again.
-        beneath = rel_path.rstrip("/") + "/"
-        for pin in repo_files.pins(self.account.id):
-            if pin.rel_path.startswith(beneath):
-                repo_files.clear_pin(self.account.id, pin.rel_path,
-                                     writer=self._writer)
+        # The pins inside a folder too, or the next start downloads them again.
+        self._forget(rel_path)
+        self._clear_pins_beneath(rel_path)
         repo_files.clear_pin(self.account.id, rel_path, writer=self._writer)
         self._emit_state(rel_path, FileState.ONLINE_ONLY)
         self._record(rel_path, "freed", freed)
         log.info("freed %d bytes by evicting %s", freed, rel_path)
         return freed
 
+    def _clear_pins_beneath(self, rel_path: str) -> None:
+        beneath = rel_path.rstrip("/") + "/"
+        for pin in repo_files.pins(self.account.id):
+            if pin.rel_path.startswith(beneath):
+                repo_files.clear_pin(self.account.id, pin.rel_path,
+                                     writer=self._writer)
+
     def free_up_all(self) -> int:
-        """Free every cached file that is safe to free.
+        """Free every cached file that is safe to free, on a worker if there is one.
 
         Returns:
-            Bytes reclaimed.
+            Bytes reclaimed; ``0`` when a worker is still doing it.
 
         Dirty and queued items are skipped rather than refused as a batch: one
         un-uploaded file must not stop the other nine thousand being reclaimed,
         and the skipped ones are reported individually.
         """
+        total = 0
+
+        def done(result: tuple[int, list[str], list[tuple[str, str]]]) -> None:
+            nonlocal total
+            total, paths, refused = result
+            for rel_path, why in refused:
+                self._refuse(rel_path, why)
+            pinned = {pin.rel_path for pin in repo_files.pins(self.account.id)}
+            for rel_path in pinned.intersection(paths):
+                repo_files.clear_pin(self.account.id, rel_path,
+                                     writer=self._writer)
+            log.info("freed %d bytes for %s", total, self.account.id)
+
+        self._in_background(self._evict_all, done)
+        return total
+
+    def _evict_all(self) -> tuple[int, list[str], list[tuple[str, str]]]:
+        """``(bytes, what was freed, what was refused and why)``."""
+        paths: list[str] = []
+        refused: list[tuple[str, str]] = []
         endpoint = self._endpoint()
         if endpoint is None:
-            return 0
+            return 0, paths, refused
         try:
             info = vfs.disk_cache_info(endpoint)
             queue_names = {item.name for item in vfs.queue(endpoint)}
         except RC_FAILURES:
             log.warning("could not read the VFS before freeing everything",
                         exc_info=True)
-            return 0
+            return 0, paths, refused
 
         freed = 0
         for entry in vfs.scan(info, generation=0):
@@ -312,12 +404,12 @@ class Pinner(QObject):
                 continue
             try:
                 freed += vfs.evict(info, entry.rel_path, queue_names)
+                paths.append(entry.rel_path)
             except SafetyRefusal as refusal:
-                self._refuse(entry.rel_path, str(refusal))
+                refused.append((entry.rel_path, str(refusal)))
             except OSError:
                 log.warning("could not free %s", entry.rel_path, exc_info=True)
-        log.info("freed %d bytes for %s", freed, self.account.id)
-        return freed
+        return freed, paths, refused
 
     def _refuse(self, rel_path: str, detail: str) -> None:
         """Turn a refusal into something the user can see and act on."""
@@ -337,13 +429,25 @@ class Pinner(QObject):
         streams OneDrive returns HTTP 429, and rclone's retry then makes the
         whole batch slower than a queue of three would have been.
         """
-        root = Path(self.account.sync_root).expanduser()
-        for path in sorted(root.rglob("*")):
-            if path.is_file():
-                self.pin(str(path.relative_to(root)))
+        def record() -> list[str]:
+            targets = self._expand("", True)
+            for rel_path in targets:
+                repo_files.set_pin(self.account.id, rel_path, mode="pinned",
+                                   writer=self._writer)
+            return targets
+
+        def fetch(targets: list[str]) -> None:
+            for rel_path in targets:
+                self._cancelled.discard(rel_path)
+                if rel_path not in self._active:
+                    self._waiting[rel_path] = None
+            self._fill()
+
+        self._in_background(record, fetch)
 
     def cancel(self, rel_path: str) -> None:
         """Stop hydrating one item. Whatever arrived stays cached."""
+        self._waiting.pop(rel_path, None)
         self._cancelled.add(rel_path)
         self._active.pop(rel_path, None)
 
@@ -389,14 +493,40 @@ class Pinner(QObject):
         return [str(p.relative_to(root)) for p in sorted(target.rglob("*"))
                 if p.is_file()]
 
-    def _start_hydration(self, rel_path: str) -> None:
-        if len(self._active) >= self.MAX_CONCURRENT_PINS:
-            # Deliberately dropped rather than queued in memory: the pin row is
-            # already on disk and unsatisfied, so the next sweep picks it up.
-            # An in-memory queue would lose the same work on a crash.
-            log.debug("%d hydrations already running; %s waits for a sweep",
-                      len(self._active), rel_path)
+    def _fill(self) -> None:
+        """Start waiting files until every place is taken.
+
+        A loop, never recursion: with no worker each file ends before the next
+        one starts, and its end asks for this again.
+        """
+        if self._filling:
             return
+        self._filling = True
+        try:
+            while self._waiting and len(self._active) < self.MAX_CONCURRENT_PINS:
+                rel_path = next(iter(self._waiting))
+                del self._waiting[rel_path]
+                self._start_hydration(rel_path)
+        finally:
+            self._filling = False
+
+    def _on_ended(self, rel_path: str, arrived: bool) -> None:
+        """One file is done, or failed: its place is free."""
+        self._active.pop(rel_path, None)
+        if arrived:
+            self._arrived(rel_path)
+        self._fill()
+
+    def _arrived(self, rel_path: str) -> None:
+        """Satisfy the folder pins this was the last missing file of."""
+        for folder, missing in list(self._folders.items()):
+            missing.discard(rel_path)
+            if not missing:
+                self._folders.pop(folder, None)
+                repo_files.mark_pin_satisfied(self.account.id, folder,
+                                              writer=self._writer)
+
+    def _start_hydration(self, rel_path: str) -> None:
         self._active[rel_path] = True
         work = lambda: self._hydrate(rel_path)      # noqa: E731
         if self._submit is not None:
@@ -406,6 +536,7 @@ class Pinner(QObject):
 
     def _hydrate(self, rel_path: str) -> None:
         path = Path(self.account.sync_root).expanduser() / rel_path
+        arrived = False
         try:
             hydrate_file(
                 path,
@@ -413,13 +544,14 @@ class Pinner(QObject):
                 cancel=lambda: rel_path in self._cancelled)
         except OSError:
             log.warning("could not hydrate %s", rel_path, exc_info=True)
-            self._active.pop(rel_path, None)
-            return
-        self._active.pop(rel_path, None)
-        if rel_path not in self._cancelled:
-            repo_files.mark_pin_satisfied(self.account.id, rel_path,
-                                          writer=self._writer)
-            self._record(rel_path, "pinned", 0)
+        else:
+            if rel_path not in self._cancelled:
+                repo_files.mark_pin_satisfied(self.account.id, rel_path,
+                                              writer=self._writer)
+                arrived = True
+                self._record(rel_path, "pinned", 0)
+        finally:
+            self._ended.emit(rel_path, arrived)
 
     def _on_progress(self, rel_path: str, done: int, total: int) -> None:
         self.progress.emit(rel_path, done, total)

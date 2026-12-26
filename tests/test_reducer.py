@@ -591,7 +591,7 @@ class TestRendering:
 
     def test_syncing_headline_counts_files_in_flight(self):
         headline, _sub = status_text(
-            SyncState.SYNCING, facts(transfers_active=2, uploads_in_progress=1))
+            SyncState.SYNCING, facts(transfers_active=3, uploads_in_progress=1))
         assert headline == "Syncing 3 files"
 
     def test_up_to_date_subtext_reports_storage(self):
@@ -675,9 +675,20 @@ class TestProgress:
         assert progress_pct(SyncState.PROCESSING, facts()) == -1
         assert progress_pct(SyncState.SYNCING, facts(transfers_active=1)) == -1
 
-    def test_percent_from_done_over_total(self):
-        assert progress_pct(SyncState.SYNCING,
-                            facts(transfers_active=1, uploads_queued=3)) == 25
+    def test_one_file_shows_how_much_of_it_has_moved(self):
+        assert progress_pct(SyncState.SYNCING, facts(
+            transfers_active=1, uploads_in_progress=1,
+            transfer_bytes=25, transfer_size=100)) == 25
+
+    def test_several_files_have_no_honest_figure(self):
+        """The ones that finish leave the sum, so it would run backwards."""
+        for busy in (facts(transfers_active=2, transfer_bytes=5, transfer_size=9),
+                     facts(transfers_active=1, uploads_queued=3,
+                           transfer_bytes=5, transfer_size=9)):
+            assert progress_pct(SyncState.SYNCING, busy) == -1
+
+    def test_an_upload_seen_by_both_sources_is_one_file(self):
+        assert facts(transfers_active=2, uploads_in_progress=2).transferring_count == 2
 
 
 # ═════════════════════════════════════════════════════════════════════════════

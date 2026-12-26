@@ -429,7 +429,7 @@ Serves: `vfs/{stats,queue,queue-set-expiry,refresh,forget,poll-interval}`, `core
 Notes bound into the argv above:
 - **No `--daemon`.** It is broken with `--rc --rc-addr` in v1.75.0: the parent binds the port *before*
   forking and the child dies with `bind: address already in use` **[V]**.
-- **No `--allow-other`.** It fails unless root adds `user_allow_other` to `/etc/fuse.conf`; the option is
+- **`--allow-other` only where it works.** It fails unless root adds `user_allow_other` to `/etc/fuse.conf`; the option is
   commented out on this machine **[V]**.
 - **No `--vfs-read-chunk-streams`.** Parallel streams cause Graph 429s.
 - **`--poll-interval` (60 s) must be strictly smaller than `--dir-cache-time` (1 h)** or polling is useless.
@@ -921,7 +921,7 @@ file it came from.
 | `onedriveui/ui/pages/page_notifications.py` | 13 | "Notifications": the five verbatim toggles (default ON) plus our sync-issues/conflicts additions and a test-notification button | `NotificationsPage`: `refresh()` |
 | `onedriveui/ui/pages/page_about.py` | 13 | "About": app version, `core/version`, derived device id, paths, orphan-cache reclaim, Report a problem, Reset | `AboutPage`: `refresh()`, `collect_diagnostics()`, `reset_app()` |
 | `onedriveui/ui/dialogs/base.py` | 13 | The shared `FluentDialog` base + the `confirm()` helper + `dialog_seen` gating | `FluentDialog`, `confirm()` |
-| `onedriveui/ui/dialogs/sync_dialogs.py` | 13 | Choose folders, Manage folder backup, Stop backup (Desktop radio path), Mass delete, All-files-changed, Resync, Reset client | `ChooseFoldersDialog`, `ManageBackupDialog`, `StopBackupDialog`, `MassDeleteDialog`, `AllChangedDialog`, `ResyncDialog`, `ResetDialog` |
+| `onedriveui/ui/dialogs/sync_dialogs.py` | 13 | Choose folders, Manage folder backup, Stop backup (Desktop radio path), All-files-changed, Resync, Reset client | `ChooseFoldersDialog`, `ManageBackupDialog`, `StopBackupDialog`, `AllChangedDialog`, `ResyncDialog`, `ResetDialog` |
 | `onedriveui/ui/dialogs/file_dialogs.py` | 13 | Share + link settings + Manage access, Sync issues, Conflicts, Version history, Recycle bin, Rename-invalid, Free-up-space confirm | `ShareDialog`, `LinkSettingsSheet`, `ManageAccessDialog`, `IssuesDialog`, `ConflictsDialog`, `VersionsDialog`, `RecycleBinDialog`, `RenameInvalidDialog`, `FodConfirmDialog` |
 | `onedriveui/ui/dialogs/misc_dialogs.py` | 13 | First-delete education, Quit, Unlink, low-disk, "Deleted files are removed everywhere", vault setup/unlock/info | `FirstDeleteDialog`, `QuitDialog`, `UnlinkDialog`, `LowDiskDialog`, `VaultSetupDialog`, `VaultUnlockDialog`, `VaultInfoDialog` |
 | `onedriveui/ui/wizard.py` | 13 | The 7-page OOBE at ~500×350, ending by seeding `RCLONE_TEST`, writing filters, installing units and icons, and starting the mount | `SetupWizard`: `run()`, `finalize()`; `PAGES` |

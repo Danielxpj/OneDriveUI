@@ -165,7 +165,9 @@ class SETTINGS:
     RC_FILE_PERMS     = "File permissions"
     RC_DIR_PERMS      = "Directory permissions"
     RC_ALLOW_OTHER    = "Let other users on this machine read the mount"
-    RC_LINKS          = "Translate symbolic links"
+    RC_ALLOW_OTHER_WHY = ("Not available: this computer doesn't allow it. An administrator "
+                          "has to add user_allow_other to /etc/fuse.conf.")
+    RC_LINKS          = "Store symbolic links as .rclonelink files"
     RC_FAST_FINGER    = "Fast fingerprint (skip hashing to detect changes)"
     RC_BACKEND        = "Backend options"
     RC_BACKEND_DESC   = "Written into rclone.conf, never onto the command line — a backend flag on the command line renames the filesystem and orphans the cache."
@@ -193,6 +195,7 @@ class SETTINGS:
     LIMIT_UPLOAD      = "Limit upload rate"                    # [verbatim]
     LIMIT_TO          = "Limit to"                             # [verbatim]
     ADJUST_AUTO       = "Adjust automatically"                 # [verbatim]
+    NO_LIMIT          = "No limit"                             # [ours]
     KB_PER_SEC        = "KB/s"                                 # [verbatim] — 1000, not 1024
     #: rclone's core/bwlimit is in KiB/s. units.kb_to_kib() converts in exactly
     #: one place; the UI never shows KiB.
@@ -217,6 +220,9 @@ class SETTINGS:
     DIAGNOSTICS_DESC  = ("Save logs, settings and version details to a file you can attach "
                          "to a bug report. Passwords and sign-in tokens are removed.")  # [ours]
     DIAGNOSTICS_SAVE  = "Save report"                          # [ours]
+    DIAGNOSTICS_BUSY  = "Saving the report…"                   # [ours]
+    DIAGNOSTICS_DONE  = "Saved to {path}"                      # [ours]
+    DIAGNOSTICS_FAIL  = "The report couldn't be saved. The log has the details."  # [ours]
 
     # Notifications tab — all five default ON. [verbatim]
     N_PAUSED          = "Notify me when syncing is paused"
@@ -293,6 +299,12 @@ class DIALOG:
     DOWNLOAD_ALL_TITLE = "Download all files?"                                   # [approx]
     DOWNLOAD_ALL_BODY  = ("This will use {size} on this PC. You can free up space "
                           "again at any time.")                                  # [approx]
+
+    STOP_SYNC_TITLE = "Stop syncing “{name}”?"                                   # [ours]
+    STOP_SYNC_BODY  = ("It will disappear from your OneDrive folder on this PC and stay "
+                       "in OneDrive. The folder will be unavailable for a moment while it "
+                       "reconnects. You can undo this in Settings, under Choose folders.")  # [ours]
+    STOP_SYNC_YES   = "Stop syncing"                                             # [ours]
 
     RESYNC_TITLE = "Reset sync?"                                                 # [ours]
     RESYNC_BODY  = ("Resetting only copies files — it never deletes them. Files you "
@@ -641,6 +653,7 @@ class ACTIVITY:
     #: The row menu's own commands; the rest is in ACTION_LABEL.
     OPEN_FOLDER  = "Open folder"
     COPY_PATH    = "Copy path"
+    RESTORE      = "Restore from recycle bin"
     EXPAND       = "Show all {n}"
     COLLAPSE     = "Show less"
 

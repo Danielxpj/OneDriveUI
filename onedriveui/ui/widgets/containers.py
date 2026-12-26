@@ -404,6 +404,10 @@ class SectionHeading(QLabel):
 # SettingsCard
 # ═════════════════════════════════════════════════════════════════════════════
 
+#: Qt's QWIDGETSIZE_MAX, which PySide6 does not export: "no maximum".
+_WIDGET_MAX = (1 << 24) - 1
+
+
 class SettingsCard(ThemeAware, QFrame):
     """The Windows 11 settings card.
 
@@ -483,6 +487,11 @@ class SettingsCard(ThemeAware, QFrame):
         self._title = ramp_label(title, text, role=_ROLE_TITLE)
         self._description = ramp_label(description, text, role=_ROLE_CAPTION,
                                        secondary=True)
+        # Wrapped, or one long sentence sets the width of the whole page and
+        # pushes every control on it past the edge of the window.
+        self._description.setWordWrap(True)
+        self._description.setMinimumHeight(fonts.line_height(_ROLE_CAPTION))
+        self._description.setMaximumHeight(_WIDGET_MAX)
         self._description.setVisible(bool(description))
         text_column.addWidget(self._title)
         text_column.addWidget(self._description)

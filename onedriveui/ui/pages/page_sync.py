@@ -155,9 +155,9 @@ class SyncPage(SettingsPage):
 
         auto = ToggleSwitch(holder)
         auto.setChecked(bool(self._read("bandwidth.upload_mode", "none") == "auto"))
-        auto.toggled.connect(
-            lambda on: self._write("bandwidth.upload_mode",
-                                   "auto" if on else "none"))
+        self._auto_upload = auto
+        self._upload_kb.setEnabled(not auto.isChecked())
+        auto.toggled.connect(self._on_auto_upload)
         column.addWidget(self._labelled(SETTINGS.ADJUST_AUTO, auto, holder))
 
         # `core/bwlimit` is process-wide: a limit set "for this account"
@@ -172,9 +172,15 @@ class SyncPage(SettingsPage):
 
     def _rate_spinner(self, key: str) -> QSpinBox:
         spinner = QSpinBox(self)
-        spinner.setRange(BANDWIDTH_FLOOR_KB, BANDWIDTH_CEIL_KB)
+        # One step below the lowest limit means there is none.
+        spinner.setRange(BANDWIDTH_FLOOR_KB - 1, BANDWIDTH_CEIL_KB)
+        spinner.setSpecialValueText(SETTINGS.NO_LIMIT)
         spinner.setSuffix(f" {SETTINGS.KB_PER_SEC}")
-        spinner.setValue(int(self._read(key, None) or BANDWIDTH_FLOOR_KB))
+        limited = (self._read("bandwidth.limit_download", False)
+                   if key == "bandwidth.download_kb"
+                   else self._read("bandwidth.upload_mode", "none") == "limit")
+        spinner.setValue(int((limited and self._read(key, None))
+                             or spinner.minimum()))
         # Every save rewrites and fsyncs config.json, so a run of steps is saved
         # once, when it stops. `valueChanged` rather than `editingFinished`,
         # which stays silent for the arrows and the wheel until focus is lost;
@@ -183,19 +189,41 @@ class SyncPage(SettingsPage):
         settle = QTimer(spinner)
         settle.setSingleShot(True)
         settle.setInterval(RATE_SETTLE_MS)
-        settle.timeout.connect(lambda k=key, w=spinner: self._write(k, w.value()))
+        settle.timeout.connect(lambda k=key: self._store_rate(k))
         spinner.valueChanged.connect(lambda _value: settle.start())
         self._rates[key] = (spinner, settle)
         return spinner
 
+    def _store_rate(self, key: str) -> None:
+        """Save one limit together with whether it applies.
+
+        The number alone does nothing: the engine reads it only with
+        ``limit_download``, or ``upload_mode`` set to "limit".
+        """
+        spinner = self._rates[key][0]
+        limited = spinner.value() > spinner.minimum()
+        if limited:
+            self._write(key, spinner.value())   # first: a limit needs its number
+        if key == "bandwidth.download_kb":
+            self._write("bandwidth.limit_download", limited)
+        elif not self._auto_upload.isChecked():
+            self._write("bandwidth.upload_mode", "limit" if limited else "none")
+
+    def _on_auto_upload(self, on: bool) -> None:
+        self._upload_kb.setEnabled(not on)
+        if on:
+            self._write("bandwidth.upload_mode", "auto")
+        else:
+            self._store_rate("bandwidth.upload_kb")
+
     def hideEvent(self, event: Any) -> None:
         """Save a rate that has not settled yet: closing the window, or
         quitting, must not lose it."""
-        for key, (spinner, settle) in self._rates.items():
+        for key, (spinner, settle) in list(self._rates.items()):
             spinner.interpretText()     # takes in a number still being typed
             if settle.isActive():
                 settle.stop()
-                self._write(key, spinner.value())
+                self._store_rate(key)
         super().hideEvent(event)
 
     def _files_on_demand(self) -> QWidget:

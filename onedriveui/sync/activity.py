@@ -147,6 +147,8 @@ class ActivityFeed(QObject):
                 self._remember(event.dedupe_key)
             self.appended.emit(event)
             BUS.activity_appended.emit(event)
+        if self._issues is not None:
+            self._issues.follow_transfers(events)
 
     def ingest_stats(self, stats: CoreStats) -> list[ActivityEvent]:
         """Update the in-flight rows from ``core/stats.transferring[]``.
@@ -208,6 +210,10 @@ class ActivityFeed(QObject):
     def record_change(self, change: Any) -> ActivityEvent | None:
         """Store what :class:`~onedriveui.sync.changes.ChangeWatcher` saw. With no
         new place known, the row is about the old one."""
+        gone = change.from_path or (
+            change.path if change.verb is ActivityVerb.DELETED else "")
+        if gone and self._issues is not None:
+            self._issues.file_gone(gone)
         return self.record(change.path or change.from_path, change.verb,
                            from_path=change.from_path if change.path else "",
                            is_dir=change.is_dir)

@@ -28,8 +28,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from onedriveui import APP_NAME, __version__
 from onedriveui.strings import DIALOG, SETTINGS, t
@@ -202,9 +202,20 @@ class AboutPage(SettingsPage):
         button = FluentButton(SETTINGS.DIAGNOSTICS_SAVE, self,
                               variant=ButtonVariant.STANDARD)
         button.clicked.connect(self._on_diagnostics)
+        self._diagnostics_button = button
+        self._diagnostics_note = QLabel("", self)
+        self._diagnostics_note.setWordWrap(True)
+        self._diagnostics_note.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._diagnostics_note.hide()
+        holder = QWidget(self)
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(button)
+        column.addWidget(self._diagnostics_note)
         return self._add_card("diagnostics", SETTINGS.DIAGNOSTICS,
                               description=SETTINGS.DIAGNOSTICS_DESC,
-                              content=button)
+                              content=holder)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Actions
@@ -223,13 +234,29 @@ class AboutPage(SettingsPage):
         Tokens, passwords and the rc credentials are stripped by
         ``applog.redact()`` on the way in, because the entire purpose of a
         bundle is that it can be attached to a public issue without a second
-        thought.
+        thought. On a worker, because it runs rclone and reads the logs.
         """
         from onedriveui import applog
+        from onedriveui.platform import desktop
+        from onedriveui.platform.iopool import instance as io_pool
 
-        try:
-            bundle = applog.build_diagnostics_bundle()
-        except Exception:  # noqa: BLE001
-            log.error("could not build the diagnostics bundle", exc_info=True)
-            return
-        log.info("diagnostics bundle written to %s", bundle)
+        def say(text: str, *, busy: bool = False) -> None:
+            try:
+                self._diagnostics_note.setText(text)
+                self._diagnostics_note.show()
+                self._diagnostics_button.setEnabled(not busy)
+            except RuntimeError:
+                return                  # the window was closed meanwhile
+
+        def done(bundle: Any) -> None:
+            log.info("diagnostics bundle written to %s", bundle)
+            say(t(SETTINGS.DIAGNOSTICS_DONE, path=bundle))
+            desktop.show_in_folder(bundle)
+
+        def failed(exc: BaseException) -> None:
+            log.error("could not build the diagnostics bundle: %s", exc)
+            say(SETTINGS.DIAGNOSTICS_FAIL)
+
+        say(SETTINGS.DIAGNOSTICS_BUSY, busy=True)
+        io_pool().submit(applog.build_diagnostics_bundle, kind="diagnostics",
+                         on_done=done, on_error=failed)

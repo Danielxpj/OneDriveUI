@@ -418,6 +418,12 @@ class SelectiveSync(QObject):
         if self._remount_soon is not None:
             self._exclude_timer.start()
 
+    def reapply(self) -> None:
+        """The running mount has older rules than the selection: ask again."""
+        log.warning("the running mount does not have the current folder "
+                    "selection; restarting it")
+        self._request_remount(self._remount_soon)
+
     def _apply_exclusions(self) -> None:
         """Hand what :meth:`exclude` recorded to the mount."""
         self._request_remount(self._remount_soon)

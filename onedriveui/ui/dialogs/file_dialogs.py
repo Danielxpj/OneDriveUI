@@ -44,7 +44,8 @@ from onedriveui.ui.theme import SPACING
 from onedriveui.ui.widgets.controls import ButtonVariant, FluentButton
 from onedriveui.units import human_bytes
 
-__all__ = ["FreeUpSpaceDialog", "DownloadAllDialog", "ShareDialog",
+__all__ = ["FreeUpSpaceDialog", "DownloadAllDialog", "StopSyncingDialog",
+           "ShareDialog",
            "VersionHistoryDialog", "ConflictDialog", "RecycleBinDialog"]
 
 
@@ -99,6 +100,28 @@ class DownloadAllDialog(BaseDialog):
             remember=DialogKey.FOD_DOWNLOAD_ALL,
         ), parent)
         self.size_bytes = size_bytes
+
+
+class StopSyncingDialog(BaseDialog):
+    """"Stop syncing this item?" — because the item vanishes from the folder.
+
+    Args:
+        name: The file or folder.
+        parent: Qt parent.
+
+    Without this, the click looks like a deletion a minute later, when the mount
+    restarts without the item.
+    """
+
+    APPROVES_ON = DialogResult.SECONDARY
+
+    def __init__(self, name: str, parent: QWidget | None = None) -> None:
+        super().__init__(DialogSpec(
+            title=t(DIALOG.STOP_SYNC_TITLE, name=name),
+            body=DIALOG.STOP_SYNC_BODY,
+            primary=DIALOG.CANCEL,
+            secondary=DIALOG.STOP_SYNC_YES,
+        ), parent)
 
 
 class ShareDialog(BaseDialog):

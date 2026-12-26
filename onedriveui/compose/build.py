@@ -21,7 +21,7 @@ from onedriveui.compose.projections import _bandwidth_state, _mount_options
 from onedriveui.compose.service_manager import SystemdAdapter
 from onedriveui.data import db
 from onedriveui.data.writer import WRITER
-from onedriveui.models import AccountInfo, RcEndpoint
+from onedriveui.models import AccountInfo, PauseReason, RcEndpoint
 
 log = logging.getLogger(__name__)
 
@@ -287,10 +287,40 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     supervisor.collector.set_mount_enabled(
         bool(cfg.get("mount.enabled", True, account_id=account.id)))
 
-    # Both ask rclone or the mount, so both do it on the pool.
+    # What asks rclone or the mount does it on the pool.
     def on_pool(work: Any, done: Any) -> None:
         pool.submit(work, kind="rc", on_done=done,
                     on_error=lambda _exc: done(None))
+
+    def retry_uploads(rel_path: str, report: Any) -> None:
+        if pause.active() is not PauseReason.NONE:
+            log.info("uploads are paused; %s was not tried again",
+                     rel_path or "nothing")
+            report(False)
+            return
+
+        def work() -> bool:
+            from onedriveui.rc import vfs
+
+            endpoint = mount_endpoint()
+            if endpoint is None:
+                return False
+            log.info("tried %d waiting uploads again",
+                     vfs.retry_uploads(endpoint, rel_path))
+            return True
+
+        on_pool(work, report)
+
+    issues._retry = retry_uploads
+    issues._run = on_pool
+    issues._pinner = pinner
+
+    def on_first_attach() -> None:
+        """What an earlier run left unfinished, now that the mount answers."""
+        on_pool(lambda: mountd.filters_outdated(account),
+                lambda outdated: selective.reapply() if outdated else None)
+        issues.recheck()
+        pinner.resume()
 
     uploads = UploadTracker(endpoint=mount_endpoint, run=on_pool)
     vfs_probe.vfs_updated.connect(uploads.on_vfs)
@@ -304,6 +334,7 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
 
     return Engine(account=account, writer=writer, supervisor=supervisor,
                   desired_bandwidth=_bandwidth_state(cfg),
+                  on_first_attach=on_first_attach,
                   services={"rcd": rcd, "mountd": mountd, "power": power,
                             "quota": quota, "pause": pause, "issues": issues,
                             "activity": activity, "decisions": decisions,

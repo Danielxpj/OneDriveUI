@@ -115,9 +115,14 @@ def _run_command(verb: str, paths: Any, request: Any = None) -> None:
     # Pause and resume are not recovery actions: they take a duration rather
     # than a path, and the Supervisor exposes them directly. The launcher's
     # "Pause syncing" arrives here, without paths: it means the whole client,
-    # so every account. With paths, only their owners.
+    # so every account. With paths, only their owners; `--account` names one.
     if verb in ("pause", "resume"):
-        supervisors = [entry[2] for entry in _IPC_ACCOUNTS.values()]
+        only = str((request or {}).get("account") or "")
+        if only and only not in _IPC_ACCOUNTS:
+            log.warning("%s asked for the unknown account %r; ignoring", verb, only)
+            return
+        supervisors = [entry[2] for acc_id, entry in _IPC_ACCOUNTS.items()
+                       if not only or acc_id == only]
         if paths:
             owners = [supervisor for supervisor, _rel in _owned(paths)]
             supervisors = [s for s in supervisors if any(s is o for o in owners)]

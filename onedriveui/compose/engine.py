@@ -33,6 +33,8 @@ class Engine:
     desired_bandwidth: Any = None
     #: Whether `attach_live()` has already pushed that limit to the daemons.
     _bandwidth_applied: bool = False
+    #: Called once, the first time the mount is there to talk to.
+    on_first_attach: Any = None
     #: Why `bring_up()` could not mount, for `Application.start()` to report.
     mount_problem: Exception | None = None
 
@@ -124,6 +126,13 @@ class Engine:
         changes = self.services.get("changes")
         if changes is not None:
             changes.start()
+
+        first, self.on_first_attach = self.on_first_attach, None
+        if first is not None:
+            try:
+                first()
+            except Exception:  # noqa: BLE001 - catching up can wait
+                log.error("could not resume unfinished work", exc_info=True)
 
         # The limit the user configured, applied the moment there is something
         # to apply it to. On the pool: `ops.set_bwlimit` is a blocking rc call.

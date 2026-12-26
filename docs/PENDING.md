@@ -14,67 +14,40 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 
 1. **Las 24 h de estrés de M6**, sin pérdida de datos, y cada invariante con su test.
 2. **La suite pasa entera** (25 de diciembre de 2026), salvo los tests marcados `live` y seis del llavero,
-   que necesitan la sesión real y no se han ejecutado.
-3. **"Elegir carpetas" está sin probar contra un montaje real**, y sin tests propios para lo nuevo:
-   Guardar desactivado hasta que llega el listado, las exclusiones anidadas que el diálogo no
-   muestra, y el reinicio del montaje que espera a que terminen las subidas.
-4. **Tests del cableado de `build_engine()`.** Casi todos los fallos graves han salido de ahí:
-   servicios construidos sin conectar, o conectados a nada, que ningún test de unidad puede ver.
-5. **No hay CI.** Nada ejecuta la suite salvo quien se acuerde de hacerlo.
-6. **Un recorrido manual en la sesión gráfica real**: bandeja, Centro de actividad, pausa,
+   que necesitan la sesión real y no se han ejecutado. GitHub Actions la ejecuta en cada subida a
+   `master` (`.github/workflows/tests.yml`), sin los `test_live_*`.
+3. **"Elegir carpetas" está sin probar contra un montaje real.** Tiene tests; falta ver el reinicio del
+   montaje que espera a que terminen las subidas.
+4. **Un recorrido manual en la sesión gráfica real**: bandeja, Centro de actividad, pausa,
    recuperación tras `SIGKILL`, configuración, diálogos, compartir y papelera.
-7. **Fijar, liberar espacio y descargar todo** de extremo a extremo con la cuenta real.
-8. **La extensión en un Nautilus real**: `onedriveui --install-extension`, luego `nautilus -q`, y
+5. **Fijar, liberar espacio y descargar todo** de extremo a extremo con la cuenta real.
+6. **La extensión en un Nautilus real**: `onedriveui --install-extension`, luego `nautilus -q`, y
    comprobar emblemas, columna Estado y menú contextual con `NAUTILUS_PYTHON_DEBUG=misc`. El tema del
    usuario es breeze-dark, que no conoce `emblem-onedriveui-*`, así que depende del respaldo hicolor.
-9. **"Dejar de sincronizar este elemento" está sin probar contra un montaje real.** Hay que comprobar
-   que un fichero y una carpeta excluidos desaparecen, incluso con espacios, comillas, `%`, `$` o
-   corchetes en el nombre; que el montaje se reinicia solo, un minuto después como pronto y sin
-   subidas en curso; y que un fichero excluido en la raíz sale en "Elegir carpetas" y se puede
-   recuperar ahí. `unit_quote()` y el reparto de `extra_args` en `build_argv()` no tienen tests.
-10. **El diálogo de borrado masivo no se abre desde ninguna parte.** Nada escucha
-    `BUS.decision_required`, así que ni su botón "Restore files" ni `WEB_RESTORE` llegan al usuario.
-    La constante sigue porque está en `docs/CONTRACTS.md`. Decisión pendiente: recuperar ese aviso o
-    borrar el diálogo y la constante.
-11. **El reparto de `app.py`, `config.py`, `rc/vfs.py` y `widgets/lists.py` no se ha ejecutado.** Sólo se
+7. **"Dejar de sincronizar este elemento" está sin probar en la cuenta real**: que el montaje se reinicia
+   solo, un minuto después como pronto y sin subidas en curso, y que un fichero excluido en la raíz se
+   recupera desde "Elegir carpetas". Los nombres con espacios, comillas, `%`, `$` y corchetes sí se han
+   comprobado, con systemd y rclone reales sobre una carpeta local.
+8. **El reparto de `app.py`, `config.py`, `rc/vfs.py` y `widgets/lists.py` no se ha ejecutado.** Sólo se
     ha comprobado leyendo el código. Lo primero que hay que probar es un arranque normal y un primer
     inicio completo: asistente, inicio de sesión, cuenta guardada y motor en marcha.
-12. **Movimientos y borrados** sólo se registran en las carpetas vigiladas: los dos primeros niveles y las que
+9. **Movimientos y borrados** sólo se registran en las carpetas vigiladas: los dos primeros niveles y las que
     se abren en Nautilus. Lo hecho en otro equipo o desde una terminal en otra carpeta no sale.
-13. **El Centro de actividad nuevo está sin probar en la sesión real.** Sólo
+10. **El Centro de actividad nuevo está sin probar en la sesión real.** Sólo
     se ha dibujado con datos inventados y sin pantalla. Falta ver en GNOME Wayland dónde se abren la
-    ventana y sus menús, "Open file" a través del portal, y una ráfaga real de miles de ficheros. El README y las capturas de `docs/` enseñan
-    la ventana anterior.
+    ventana y sus menús, "Open file" a través del portal, y una ráfaga real de miles de ficheros.
 
 ---
 
-## Fallos vistos al leer el código
+## Límites conocidos
 
-Ninguno está corregido ni reproducido con la aplicación en marcha. La causa de todos se ha confirmado
-leyendo el código.
-
-- **Los límites de ancho de banda no se aplican.** Los controles guardan `download_kb` y `upload_kb`,
-  pero `_bandwidth_state()` sólo los usa con `limit_download` activado o `upload_mode` en `"limit"`, y
-  ningún control pone esos valores. Hay que decidir cómo se activa y se quita cada límite.
-- **Dos interruptores de la página de rclone no hacen nada**: `mount.allow_other` y `mount.links`.
-  `build_argv()` nunca los pasa. Decisión pendiente: desactivarlos con su motivo o quitarlos.
-- **Una exclusión se puede quedar sin aplicar si se cierra la aplicación antes del reinicio del
-  montaje.** Queda guardada, pero el montaje que sigue vivo conserva las reglas viejas hasta su próximo
-  reinicio. Si vino de "Dejar de sincronizar", guardar en "Elegir carpetas" vuelve a pedirlo; si vino
-  de "Elegir carpetas", guardar otra vez sin cambios no.
-- **"Dejar de sincronizar este elemento" no avisa** de que el elemento desaparecerá de la carpeta ni de
-  que el montaje se reiniciará, lo que corta un momento los ficheros abiertos.
-- **Hay trabajo que bloquea la interfaz**: "Descargar todo" y "Liberar espacio" sobre toda la unidad, y
-  el informe de diagnóstico. Este último, además, sólo dice en el log dónde se ha guardado.
-- **Un fallo de transferencia del montaje no crea un problema de sincronización.** `StatsPoller` lo guarda
-  en `activity`, y sale en el filtro "Problems", pero nunca llega a `IssueEngine`: ni la bandeja ni el
-  aviso lo cuentan. Conectarlo cambia el estado de la bandeja, así que hay que decidirlo.
-- **"Try again" no reintenta nada**: `IssueEngine._fix_retry()` sólo cierra el problema. Por eso las filas
-  del Centro de actividad no lo ofrecen.
-- **La cuenta de "Syncing N files" y la barra de progreso no son exactas.** `Facts.transferring_count` suma
-  una subida dos veces, porque está en `transferring[]` y en la cola de la VFS, y la barra divide lo que
-  está en marcha, no lo terminado, entre el total: con dos descargas y nada en cola sale llena.
-- **`--account X --pause` pausa todas las cuentas**: `__main__._pause()` no envía la cuenta.
+- **La barra de progreso sólo da un porcentaje con un único fichero.** Con varios, los que acaban salen de la
+  suma y la cifra iría hacia atrás; el avance por carpeta está en su propia línea.
+- **Un fallo de transferencia tarda un minuto en contar como problema**, porque rclone reintenta solo y casi
+  todos se arreglan a la segunda. Se cierra cuando el fichero se sube, se mueve o se borra.
+- **Lo que el propio rclone expulsa de la caché no se vuelve a descargar**, aunque esté fijado:
+  `RepinWatcher.on_log_lines()` no está conectado al diario. Lo que quedó a medias sí se reanuda al arrancar.
+- **Nautilus puede congelar la ventana unos segundos** al abrir una carpeta mientras él arranca.
 
 ---
 
@@ -160,7 +133,7 @@ extensión de Nautilus, instalar iconos ni configurar el autoarranque. Todo eso 
   incumplido la regla de que ninguna cadena visible vive fuera de `strings.py`.
 - **Los enlaces web caducan y nadie avisa.** `WEB_RECYCLE_BIN` pasó de
   `?id=recyclebin` a `/recycle` (corregido el 2026-09-01, reportado desde un clic real).
-  Los otros tres de `constants.py` — `WEB_ROOT`, `WEB_GET_MORE_STORAGE`, `WEB_RESTORE` — son
+  Los otros dos de `constants.py` — `WEB_ROOT` y `WEB_GET_MORE_STORAGE` — son
   de la misma cosecha y **no están verificados**. El de la papelera es el que más importa:
   rclone no puede listar la papelera de OneDrive, así que ese enlace es la única ruta del
   usuario a lo que borró desde el gestor de archivos.

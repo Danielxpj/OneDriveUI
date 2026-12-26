@@ -23,9 +23,6 @@ __all__ = ["RESTART_REQUIRED_KEYS", "SettingsPage"]
 #: Config keys the rclone page offers that `MountController.build_argv()` turns
 #: into mount arguments, which a running mount cannot pick up.
 #:
-#: `mount.allow_other` and `mount.links` are not here: `build_argv()` never
-#: passes either, so restarting the mount would not apply them.
-#:
 #: `options/set` on the `vfs` block is accepted, returns `{}`, and changes
 #: nothing about the live VFS — so a client that applied one of these and said
 #: nothing would leave the user watching a setting that is saved, displayed, and
@@ -41,7 +38,7 @@ RESTART_REQUIRED_KEYS: Final[frozenset[str]] = frozenset({
     "mount.tpslimit", "mount.tpslimit_burst",
     "mount.retries", "mount.low_level_retries",
     "mount.file_perms", "mount.dir_perms", "mount.umask",
-    "mount.extra_args",
+    "mount.extra_args", "mount.allow_other", "mount.links",
 })
 
 
@@ -111,7 +108,9 @@ class SettingsPage(QWidget):
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(SPACING["xs"])
-        column.addWidget(QLabel(text, holder))
+        label = QLabel(text, holder)
+        label.setWordWrap(True)
+        column.addWidget(label)
         column.addWidget(control)
         return holder
 

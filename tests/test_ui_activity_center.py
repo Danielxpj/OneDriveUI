@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import os
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -763,15 +764,43 @@ def test_the_status_glyph_follows_the_frozen_tray_table(centre, state):
     assert window._glyph.tray() is TRAY_FOR_STATE[state]  # noqa: SLF001
 
 
-def test_the_progress_bar_is_determinate_while_transferring(centre):
+def test_the_progress_bar_follows_a_single_file(centre):
     window = centre()
-    facts = facts_for(SyncState.SYNCING)
+    facts = replace(facts_for(SyncState.SYNCING), transfers_active=1,
+                    uploads_in_progress=1, uploads_queued=0,
+                    transfer_bytes=30, transfer_size=120)
     window.set_state(SyncState.SYNCING, facts)
     bar = window._progress                               # noqa: SLF001
     assert not bar.isHidden()
     assert not bar.is_indeterminate()
-    expected = facts.transfers_active / (facts.transfers_active + facts.uploads_queued)
-    assert bar.value() == pytest.approx(expected)
+    assert bar.value() == pytest.approx(0.25)
+
+
+def test_the_progress_bar_is_indeterminate_for_several_files(centre):
+    window = centre()
+    window.set_state(SyncState.SYNCING, replace(
+        facts_for(SyncState.SYNCING), transfers_active=2, uploads_queued=3))
+    assert window._progress.is_indeterminate()           # noqa: SLF001
+
+
+def test_a_problem_row_offers_to_try_again_and_to_stop_syncing(centre, monkeypatch):
+    """The second one asks first: the item vanishes from the folder."""
+    from onedriveui.ui.dialogs import file_dialogs
+
+    window = centre()
+    asked, done = [], []
+    monkeypatch.setattr(file_dialogs.StopSyncingDialog, "confirm",
+                        lambda self: asked.append(self.spec.title) or bool(done))
+    monkeypatch.setattr(window._supervisor, "do",         # noqa: SLF001
+                        lambda action, **kw: done.append((action, kw)))
+    feed = window._feed                                  # noqa: SLF001
+    feed.stop_syncing_requested.emit("Work/a.txt")
+    assert len(asked) == 1 and "a.txt" in asked[0] and done == []
+    feed.retry_requested.emit("Work/a.txt", False)
+    feed.stop_syncing_requested.emit("Work/a.txt")
+    assert [(a, kw["rel_path"]) for a, kw in done] == [
+        (RecoveryAction.RETRY, "Work/a.txt"),
+        (RecoveryAction.STOP_SYNCING_ITEM, "Work/a.txt")]
 
 
 def test_the_progress_bar_is_indeterminate_while_merely_busy(centre):

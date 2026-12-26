@@ -432,7 +432,8 @@ class FactCollector(QObject):
                     "pending_decisions", "latches"), 0.0, self._read_persisted),
             Source("pause", ("pause", "policy_pause"), 0.0, self._read_pause),
             Source("environment", ("network", "power"), 0.0, self._read_environment),
-            Source("engine", ("transfers_active", "checks_active", "last_error"),
+            Source("engine", ("transfers_active", "checks_active", "last_error",
+                              "transfer_bytes", "transfer_size"),
                    0.0, self._read_engine),
             Source("vfs", ("uploads_queued", "uploads_in_progress", "errored_files",
                            "out_of_space"), 0.0, self._read_vfs),
@@ -584,8 +585,13 @@ class FactCollector(QObject):
         """
         stats: CoreStats | None = getattr(self._stats, "last", None)
         if stats is None:
-            return {"transfers_active": 0, "checks_active": 0, "last_error": ""}
+            return {"transfers_active": 0, "checks_active": 0, "last_error": "",
+                    "transfer_bytes": 0, "transfer_size": 0}
+        moving = stats.transferring
         return {
+            "transfer_bytes": sum(t.bytes for t in moving),
+            "transfer_size": (sum(t.size for t in moving)
+                              if all(t.size > 0 for t in moving) else 0),
             "transfers_active": len(stats.transferring),
             "checks_active": len(stats.checking),
             "last_error": stats.last_error or "",

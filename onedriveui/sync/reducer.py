@@ -537,7 +537,7 @@ def _placeholders(state: SyncState, facts: Facts) -> dict[str, object]:
     """
     quota = facts.quota
     if state is SyncState.SYNCING:
-        done = facts.transfers_active
+        done = facts.transferring_count
         total = done + facts.uploads_queued
         return {"n": facts.transferring_count, "done": done, "total": total}
     if state in (SyncState.UP_TO_DATE, SyncState.INFO_NOTICE):
@@ -633,17 +633,14 @@ def progress_pct(state: SyncState, facts: Facts) -> int:
     """Percent complete for the Activity Center bar, or ``-1``.
 
     ``-1`` means indeterminate or not applicable, which is most of the time:
-    only ``SYNCING`` with a known queue depth has a denominator worth drawing.
+    only a single file of known size has a denominator worth drawing.
     An indeterminate bar is honest; a bar computed from a denominator that grows
     as the scan discovers more files runs backwards, which is not.
     """
-    if state is not SyncState.SYNCING or facts.uploads_queued <= 0:
-        # An empty queue is not "100 % done", it is "the denominator is
-        # unknown". Drawing a full bar over a transfer that is still running is
-        # the single most reliable way to be accused of lying about progress.
+    fraction = facts.transfer_fraction
+    if state is not SyncState.SYNCING or fraction is None:
         return -1
-    done = facts.transfers_active
-    return int(done / (done + facts.uploads_queued) * 100)
+    return int(fraction * 100)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

@@ -159,7 +159,7 @@ def status_format_args(state: SyncState, facts: Facts) -> dict[str, Any]:
     used = units.human_bytes(quota.used)
     stored = units.human_bytes(quota.total)
     if state is SyncState.SYNCING:
-        done = facts.transfers_active
+        done = facts.transferring_count
         return {"n": facts.transferring_count, "done": done,
                 "total": done + facts.uploads_queued}
     if state in (SyncState.UP_TO_DATE, SyncState.INFO_NOTICE):
@@ -686,6 +686,12 @@ class ActivityCenter(QWidget):
             lambda path: self._on_file(RecoveryAction.OPEN_FILE, path))
         self._feed.reveal_requested.connect(
             lambda path: self._on_file(RecoveryAction.SHOW_IN_FOLDER, path))
+        self._feed.retry_requested.connect(
+            lambda path, download: self._on_item(
+                RecoveryAction.RETRY, path, download=download))
+        self._feed.stop_syncing_requested.connect(self._on_stop_syncing)
+        self._feed.recycle_bin_requested.connect(
+            lambda: self._on_footer(RecoveryAction.OPEN_WEB, WEB_RECYCLE_BIN))
         self._feed.copy_requested.connect(
             lambda path: QGuiApplication.clipboard().setText(self._local(path)))
         return self._feed
@@ -1123,11 +1129,10 @@ class ActivityCenter(QWidget):
             self._progress.set_indeterminate(False)
             return
         self._progress.set_tone(PROGRESS_TONE.get(self._state, ProgressTone.NORMAL))
-        done = self._facts.transfers_active
-        total = done + self._facts.uploads_queued
-        if self._state is SyncState.SYNCING and total > 0:
+        fraction = self._facts.transfer_fraction
+        if self._state is SyncState.SYNCING and fraction is not None:
             self._progress.set_indeterminate(False)
-            self._progress.set_value(done / total)
+            self._progress.set_value(fraction)
         else:
             self._progress.set_indeterminate(True)
 
@@ -1334,6 +1339,19 @@ class ActivityCenter(QWidget):
             self._supervisor.do(action, path=target)
         except Exception:  # noqa: BLE001 - a refusal must not close the flyout
             log.warning("%s failed for %s", action, target, exc_info=True)
+
+    def _on_item(self, action: RecoveryAction, rel_path: str, **kw: Any) -> None:
+        try:
+            self._supervisor.do(action, rel_path=rel_path, **kw)
+        except Exception:  # noqa: BLE001 - a refusal must not close the flyout
+            log.warning("%s failed for %s", action, rel_path, exc_info=True)
+
+    def _on_stop_syncing(self, rel_path: str) -> None:
+        """Say that the item will disappear from the folder, then do it."""
+        from onedriveui.ui.dialogs.file_dialogs import StopSyncingDialog
+
+        if StopSyncingDialog(rel_path.rpartition("/")[2], self).confirm():
+            self._on_item(RecoveryAction.STOP_SYNCING_ITEM, rel_path)
 
     def _on_get_more_storage(self) -> None:
         self._supervisor.do(RecoveryAction.GET_MORE_STORAGE,

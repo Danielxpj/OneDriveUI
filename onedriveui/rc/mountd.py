@@ -51,7 +51,8 @@ from onedriveui.constants import (
     ORDERING_DAEMON,
     UNIT_MOUNT_TMPL,
 )
-from onedriveui.errors import ConfigError, MountLost, RcError, SafetyRefusal
+from onedriveui.errors import (ConfigError, DaemonUnavailable, MountLost, RcError,
+                               SafetyRefusal)
 from onedriveui.models import AccountInfo, MountHealth, RcEndpoint
 from onedriveui.rc import FUSERMOUNT3, RCLONE_DEFAULT
 from onedriveui.rc import endpoints as _endpoints
@@ -71,6 +72,22 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+#: Where root allows ordinary users the ``allow_other`` mount option.
+FUSE_CONF = Path("/etc/fuse.conf")
+
+
+def allow_other_permitted() -> bool:
+    """Whether this machine lets a user's mount be read by other users."""
+    try:
+        lines = FUSE_CONF.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    return any(line.strip() == "user_allow_other" for line in lines)
+
+
+def _filters_in(argv: Sequence[str]) -> list[str]:
+    return [value for flag, value in zip(argv, argv[1:]) if flag == "--filter"]
 
 #: The three directory trees §5.3 keeps out of the mount, derived from the frozen
 #: :data:`~onedriveui.constants.MANDATORY_EXCLUDES` so the mount argv and the
@@ -428,8 +445,9 @@ class MountController(QObject):
         * **No ``--daemon``.** It is broken with ``--rc --rc-addr`` in v1.75.0:
           the parent binds the port before forking and the child dies with
           ``bind: address already in use``. systemd owns the process instead.
-        * **No ``--allow-other``.** It fails unless root adds
-          ``user_allow_other`` to ``/etc/fuse.conf``, which is commented out here.
+        * **``--allow-other`` only when it can work.** The mount fails outright
+          unless root has put ``user_allow_other`` in ``/etc/fuse.conf``, so the
+          setting is ignored on a machine without it.
         * **No ``--vfs-read-chunk-streams``.** Parallel streams cause Graph 429s.
         * **No ``--onedrive-*``.** ``chunk_size``, ``delta``, ``link_scope``,
           ``link_type``, ``hash_type`` and ``metadata_permissions`` all live in
@@ -495,6 +513,14 @@ class MountController(QObject):
             "--umask", str(opt["umask"]),
             "--devname", APP_DISPLAY_NAME,
         ]
+        if opt.get("links"):
+            argv.append("--links")
+        if opt.get("allow_other"):
+            if allow_other_permitted():
+                argv.append("--allow-other")
+            else:
+                log.info("ignoring mount.allow_other: %s does not say "
+                         "user_allow_other", FUSE_CONF)
         for directory in MOUNT_EXCLUDE_DIRS:
             argv += ["--exclude", f"/{directory}/**"]
         # The user's own unticked folders, from "Choose folders".
@@ -1098,6 +1124,31 @@ class MountController(QObject):
         self._systemd.daemon_reload()
         log.info("re-rendered %s from the current mount options", unit)
         return True
+
+    def filters_outdated(self, account: AccountInfo) -> bool:
+        """Whether the running mount has other ``--filter`` rules than it should.
+
+        A mount outlives the client, so one that was waiting to be restarted
+        when the client quit still has the old rules. The unit file cannot tell:
+        it is rewritten before that restart.
+
+        Blocking: asks the mount for its pid. False when that cannot be read.
+        """
+        endpoint = self.endpoint(account)
+        if endpoint is None or not endpoint.port:
+            return False
+        try:
+            pid = int(call_blocking(endpoint, "core/pid", {}).get("pid") or 0)
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes() if pid > 1 else b""
+        except (RcError, DaemonUnavailable, OSError, TypeError, ValueError):
+            return False
+        args = [part.decode("utf-8", "surrogateescape")
+                for part in raw.split(b"\0")]
+        if "mount" not in args:
+            return False
+        wanted = self.build_argv(account, endpoint.port,
+                                 (endpoint.user, endpoint.password))
+        return sorted(_filters_in(args)) != sorted(_filters_in(wanted))
 
     def _do_restart(self, account: AccountInfo) -> None:
         """Restart the unit now. :meth:`_settle` has made the safety checks."""

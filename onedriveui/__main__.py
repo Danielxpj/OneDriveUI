@@ -446,8 +446,11 @@ def _pause(account_id: str | None, hours: str) -> int:
         print("OneDriveUI is not running", file=sys.stderr)
         return 1
     try:
-        reply = client.request({"op": "do", "v": 1, "action": "pause",
-                                "hours": parsed, "paths": []})
+        request = {"op": "do", "v": 1, "action": "pause",
+                   "hours": parsed, "paths": []}
+        if account_id:
+            request["account"] = account_id
+        reply = client.request(request)
     finally:
         client.close()
     if not reply or reply.get("op") != "ok":

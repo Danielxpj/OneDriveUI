@@ -40,7 +40,6 @@ from onedriveui.ui.dialogs.file_dialogs import (
 from onedriveui.ui.dialogs.misc_dialogs import ChooseFoldersDialog, QuitDialog
 from onedriveui.ui.dialogs.sync_dialogs import (
     FirstDeleteDialog,
-    MassDeleteDialog,
     ResetDialog,
     ResyncDialog,
     UnlinkDialog,
@@ -194,6 +193,14 @@ class TestSettingsWindow:
         assert sorted(window._pages) == ["about", "account", "notifications",
                                          "rclone", "sync"]
 
+    def test_no_page_is_wider_than_the_window(self, qapp, cfg):
+        """They never scroll sideways, so what does not fit cannot be reached:
+        one long description pushed every switch off the edge."""
+        window = SettingsWindow(ACCOUNT, config=cfg)
+        room = window.width() - window._nav.sizeHint().width()
+        for key, page in window._pages.items():
+            assert page.minimumSizeHint().width() <= room, key
+
     def test_there_is_no_ok_button(self, qapp, cfg):
         """Immediate apply. A settings window with an Apply button is one that
         can be closed with unsaved changes in it."""
@@ -311,34 +318,6 @@ class TestNotificationsPage:
 # ═════════════════════════════════════════════════════════════════════════════
 
 class TestSafeDefaults:
-
-    def test_mass_delete_offers_restore_as_the_primary(self, qapp):
-        """The BUILD_PLAN's acceptance case. Primary is what Return presses,
-        what muscle memory presses, and what somebody who has stopped reading
-        presses — so it has to be the recoverable answer."""
-        dialog = MassDeleteDialog(4231)
-        assert dialog.spec.primary == DIALOG.MASS_DELETE_NO == "Restore files"
-        assert dialog.spec.secondary == DIALOG.MASS_DELETE_YES
-
-    def test_mass_delete_carries_the_seven_day_note(self, qapp):
-        assert MassDeleteDialog(9).spec.footnote == DIALOG.MASS_DELETE_TIMEOUT
-        assert "seven days" in DIALOG.MASS_DELETE_TIMEOUT
-
-    def test_mass_delete_cannot_be_dismissed(self, qapp):
-        """Escape resolving this to "the deletion goes ahead" is the exact
-        failure the seven-day policy exists to prevent."""
-        assert MassDeleteDialog(9).spec.dismissible is False
-
-    def test_the_delete_answer_is_the_secondary_one(self, qapp):
-        dialog = MassDeleteDialog(9)
-        dialog._choose(DialogResult.SECONDARY)
-        assert dialog.wants_delete() is True
-        assert dialog.wants_restore() is False
-
-    def test_a_dismissed_mass_delete_keeps_the_files(self, qapp):
-        dialog = MassDeleteDialog(9)
-        assert dialog.wants_delete() is False
-        assert dialog.wants_restore() is True
 
     @pytest.mark.parametrize("factory", [ResyncDialog, ResetDialog,
                                          UnlinkDialog, QuitDialog])
@@ -473,7 +452,7 @@ class TestDialogDismissal:
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QKeyEvent
 
-        dialog = MassDeleteDialog(9)
+        dialog = ResyncDialog()
         event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape,
                           Qt.KeyboardModifier.NoModifier)
         dialog.keyPressEvent(event)

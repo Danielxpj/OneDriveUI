@@ -32,9 +32,12 @@ history while trying to tidy up a counter.
 from __future__ import annotations
 
 import logging
+import os
+import time
+from pathlib import Path
 from typing import Any, Final
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from onedriveui.bus import BUS
 from onedriveui.data import repo_sync
@@ -42,6 +45,7 @@ from onedriveui.errors import ACTIONS_FOR, classify
 from onedriveui.models import (
     AccountInfo,
     ActivityEvent,
+    ActivityState,
     BisyncState,
     ConflictInfo,
     DaemonHealth,
@@ -79,6 +83,14 @@ AUTO_RESOLVE: Final[dict[IssueCode, str]] = {
     IssueCode.BISYNC_CRITICAL: "a run completed cleanly",
     IssueCode.ORPHANED_CACHE: "the orphaned cache was reclaimed",
 }
+
+
+#: How long a transfer has to stay failed before it is worth an issue. rclone
+#: tries again on its own, and most failures are gone at the second attempt.
+TRANSFER_GRACE_S: Final[int] = 60
+
+#: Issues about one file that a later upload of that file does not settle.
+_NOT_SETTLED_BY_UPLOAD: Final = frozenset({IssueCode.CONFLICT})
 
 
 class IssueEngine(QObject):
@@ -121,6 +133,17 @@ class IssueEngine(QObject):
         self._pinner = pinner
         self._selective = selective
         self._conflicts = conflicts
+        #: ``(rel_path, report)``: bring this file's waiting upload forward ("" is
+        #: all of them), then report whether rclone could be asked.
+        self._retry: Any = None
+        #: ``(work, done)``: ``work`` on a worker, then ``done`` with its result
+        #: here. ``None`` runs both inline.
+        self._run: Any = None
+        #: (file, direction) -> its last failure and when that was seen.
+        self._failing: dict[tuple[str, str], tuple[ActivityEvent, float]] = {}
+        self._grace = QTimer(self)
+        self._grace.setSingleShot(True)
+        self._grace.timeout.connect(self._raise_standing)
 
     # ═════════════════════════════════════════════════════════════════════════
     # Raising
@@ -197,6 +220,105 @@ class IssueEngine(QObject):
         return self.raise_issue(code, rel_path=event.rel_path,
                                 detail=event.error, raw=event.error,
                                 severity=severity, actions=actions)
+
+    def follow_transfers(self, events: list[ActivityEvent]) -> None:
+        """Raise what stays failed, and close what has gone through since.
+
+        Args:
+            events: Transfers that just ended, successfully or not.
+        """
+        uploaded: set[str] = set()
+        downloaded: set[str] = set()
+        for event in sorted(events, key=lambda e: e.completed_at or ""):
+            key = (event.rel_path, event.direction)
+            if event.state is ActivityState.ERROR and event.error:
+                self._failing.setdefault(key, (event, time.monotonic()))
+                (uploaded if event.direction == "up"
+                 else downloaded).discard(event.rel_path)
+            elif event.state is ActivityState.DONE:
+                self._failing.pop(key, None)
+                (uploaded if event.direction == "up"
+                 else downloaded).add(event.rel_path)
+        if uploaded or downloaded:
+            self._close_where(
+                lambda i: (i.rel_path in uploaded
+                           and i.code not in _NOT_SETTLED_BY_UPLOAD)
+                or (i.rel_path in downloaded
+                    and i.code is IssueCode.DOWNLOAD_FAILED),
+                "transferred")
+        self._arm_grace()
+
+    def file_gone(self, rel_path: str) -> None:
+        """A file or folder was deleted or moved away: nothing is left to fix."""
+        beneath = rel_path.rstrip("/") + "/"
+
+        def inside(path: str) -> bool:
+            return path == rel_path or path.startswith(beneath)
+
+        for key in [k for k in self._failing if inside(k[0])]:
+            del self._failing[key]
+        self._close_where(lambda i: bool(i.rel_path) and inside(i.rel_path),
+                          "the file is gone")
+
+    def recheck(self) -> None:
+        """Close the issues of files deleted while nobody was watching."""
+        paths = {issue.rel_path for issue in self.open_issues() if issue.rel_path}
+        if paths:
+            self._in_background(
+                lambda: paths - self._present(paths),
+                lambda gone: self._close_where(lambda i: i.rel_path in gone,
+                                               "the file is gone"))
+
+    def _arm_grace(self) -> None:
+        if self._failing and not self._grace.isActive():
+            oldest = min(seen for _event, seen in self._failing.values())
+            left = oldest + TRANSFER_GRACE_S - time.monotonic()
+            self._grace.start(max(0, int(left * 1000)) + 50)
+
+    def _raise_standing(self) -> None:
+        """Raise the failures that nothing fixed in time."""
+        limit = time.monotonic() - TRANSFER_GRACE_S
+        due = {key: event for key, (event, seen) in self._failing.items()
+               if seen <= limit}
+
+        def done(present: set[str]) -> None:
+            for key, event in due.items():
+                if self._failing.pop(key, None) and event.rel_path in present:
+                    self.ingest_transfer_error(event)
+            self._arm_grace()
+
+        self._in_background(
+            lambda: self._present({path for path, _direction in due}), done)
+
+    def _present(self, paths: set[str]) -> set[str]:
+        """Which of these files exist. All of them when the mount cannot say."""
+        root = Path(self.account.sync_root).expanduser()
+        if not os.path.ismount(root):
+            return set(paths)
+        found = set()
+        for rel_path in paths:
+            try:
+                os.lstat(root / rel_path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                pass                    # unknown is not gone
+            found.add(rel_path)
+        return found
+
+    def _in_background(self, work: Any, done: Any) -> None:
+        if self._run is None:
+            done(work())
+        else:
+            self._run(work, lambda result: None if result is None else done(result))
+
+    def _close_where(self, matches: Any, resolution: str) -> None:
+        try:
+            for issue in self.open_issues():
+                if issue.id and matches(issue):
+                    self.resolve(issue.id, resolution)
+        except Exception:  # noqa: BLE001 - tidying up is never worth a crash
+            log.error("could not close settled issues", exc_info=True)
 
     def ingest_log_record(self, record: dict[str, Any], run_id: str = "") -> int | None:
         """Turn one bisync log line into an issue, if it is worth one."""
@@ -381,14 +503,33 @@ class IssueEngine(QObject):
 
     # ── handled here ────────────────────────────────────────────────────────
     def _fix_retry(self, issue: SyncIssue | None, **kw: Any) -> bool:
-        """Close the issue and let the next tick try again.
+        """Transfer the file now, or everything that waits when none is named.
 
-        There is nothing to re-run: the VFS write-back queue retries on its own
-        schedule, so "Try again" means "stop showing me this, I expect it to
-        work now" rather than a command to rclone.
+        The issue closes once rclone has been asked; a file that fails again
+        raises a new one. When rclone cannot be asked, it stays open.
+
+        Args:
+            issue: The issue, or ``None``.
+            **kw: ``rel_path`` without an issue, and ``download`` when it was
+                the download that failed.
         """
-        if issue is not None and issue.id:
-            self.resolve(issue.id, "retried")
+        rel_path = getattr(issue, "rel_path", "") or kw.get("rel_path") or ""
+
+        def close() -> None:
+            if issue is not None and issue.id:
+                self.resolve(issue.id, "retried")
+            elif rel_path:
+                self._close_where(lambda i: i.rel_path == rel_path, "retried")
+
+        wants_download = (kw.get("download")
+                          or getattr(issue, "code", None) is IssueCode.DOWNLOAD_FAILED)
+        if rel_path and wants_download and self._pinner is not None:
+            self._pinner.download(rel_path)
+            close()
+        elif self._retry is not None:
+            self._retry(rel_path, lambda asked: close() if asked else None)
+        else:
+            close()
         return True
 
     def _fix_skip(self, issue: SyncIssue | None, **kw: Any) -> bool:
@@ -513,7 +654,10 @@ class IssueEngine(QObject):
         """
         if self._selective is None:
             return self._via_supervisor(RecoveryAction.STOP_SYNCING_ITEM, issue, **kw)
-        self._selective.exclude(getattr(issue, "rel_path", "") or kw.get("rel_path", ""))
+        rel_path = getattr(issue, "rel_path", "") or kw.get("rel_path", "")
+        self._selective.exclude(rel_path)
+        if rel_path:
+            self.file_gone(rel_path)
         return True
 
     # ── conflicts ───────────────────────────────────────────────────────────

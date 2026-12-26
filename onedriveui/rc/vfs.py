@@ -500,6 +500,29 @@ def force_upload_now(ep: RcEndpoint, item_id: int, *,
         raise
 
 
+def retry_uploads(ep: RcEndpoint, rel_path: str = "") -> int:
+    """Upload what is waiting now, instead of when rclone would try again.
+
+    After a failure rclone waits longer each time, up to several minutes.
+
+    Args:
+        ep: The mount's rc endpoint.
+        rel_path: The one file to upload. ``""`` is everything that waits.
+
+    Returns:
+        How many uploads were brought forward.
+
+    Raises:
+        RcError: A real failure.
+        DaemonUnavailable: The daemon did not answer.
+    """
+    waiting = [item for item in queue(ep) if not item.uploading
+               and rel_path in ("", item.name)]
+    for item in waiting:
+        force_upload_now(ep, item.id)
+    return len(waiting)
+
+
 def defer_uploads(ep: RcEndpoint, seconds: float, *,
                   timeout_s: float = 4.0) -> int:
     """Hold every queued upload for ``seconds`` — **this is how pause works**.

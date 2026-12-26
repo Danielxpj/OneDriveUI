@@ -1,0 +1,32 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Arch, like the machines this is developed on: PySide6 must be the one
+    # built against the system Qt (see pyproject.toml), and Ubuntu's is older.
+    container: archlinux:latest
+    steps:
+      - name: Install what the suite uses
+        run: >
+          pacman -Syu --noconfirm --needed
+          git python python-pytest pyside6 qt6-svg python-gobject rclone dbus glib2
+          desktop-file-utils noto-fonts ttf-dejavu sqlite libsecret gtk4
+      - uses: actions/checkout@v4
+      - name: Run the tests
+        # As an ordinary user: root ignores the file permissions some tests check.
+        # `test_live_*` need a desktop session: a file manager and a keyring.
+        run: |
+          tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
+          useradd -m tester
+          chown -R tester .
+          su tester -c 'dbus-run-session -- python -m pytest -q -m "not live" -k "not test_live_" -p no:cacheprovider'

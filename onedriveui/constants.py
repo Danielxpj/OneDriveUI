@@ -148,7 +148,6 @@ WEB_ROOT = "https://onedrive.live.com/"
 #: user has to the files they deleted through the file manager — a stale URL
 #: makes "Recycle bin" a dead end rather than a detour.
 WEB_RECYCLE_BIN = "https://onedrive.live.com/recycle"
-WEB_RESTORE = "https://onedrive.live.com/RestoreYourOneDrive"
 WEB_GET_MORE_STORAGE = "https://www.microsoft.com/microsoft-365/onedrive/compare-onedrive-plans"
 
 # ── Windows 11 metrics reproduced verbatim ──────────────────────────────────

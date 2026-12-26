@@ -8,7 +8,7 @@ engine.
 
 That separation is the point. These windows have to be inspectable without an
 rclone daemon, a mount, a network or an account, because otherwise the only way
-to look at the mass-delete dialog is to delete four thousand files. Every one of
+to look at the "sync issues" window is to have some. Every one of
 them takes its services by injection, so a stub is a complete substitute.
 
 Usage::
@@ -16,7 +16,7 @@ Usage::
     python3 scripts/preview.py --list                 # what can be shown
     python3 scripts/preview.py settings               # open it on your display
     python3 scripts/preview.py --all --shot /tmp/ui   # PNG of each, offscreen
-    python3 scripts/preview.py mass_delete            # one dialog
+    python3 scripts/preview.py stop_syncing           # one dialog
     python3 scripts/preview.py activity_problems --theme dark
 
 Nothing here writes outside the directory `--shot` names. The config is built in
@@ -395,6 +395,7 @@ def _dialogs() -> dict[str, Callable[[], Any]]:
         DownloadAllDialog,
         FreeUpSpaceDialog,
         ShareDialog,
+        StopSyncingDialog,
         VersionHistoryDialog,
     )
     from onedriveui.ui.dialogs.misc_dialogs import (
@@ -405,7 +406,6 @@ def _dialogs() -> dict[str, Callable[[], Any]]:
     )
     from onedriveui.ui.dialogs.sync_dialogs import (
         FirstDeleteDialog,
-        MassDeleteDialog,
         ResetDialog,
         ResyncDialog,
         StopBackupDialog,
@@ -413,8 +413,7 @@ def _dialogs() -> dict[str, Callable[[], Any]]:
     )
 
     return {
-        # The one worth looking at first: its PRIMARY button is "Restore files".
-        "mass_delete": lambda: MassDeleteDialog(4231),
+        "stop_syncing": lambda: StopSyncingDialog("Old photos"),
         "first_delete": lambda: FirstDeleteDialog("holiday.jpg"),
         "resync": ResyncDialog,
         "unlink": UnlinkDialog,
