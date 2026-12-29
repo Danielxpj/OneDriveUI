@@ -71,6 +71,8 @@ class UploadTracker(QObject):
 
     #: The folders to show, a tuple of :class:`~onedriveui.models.UploadBatch`.
     changed = Signal(object)
+    #: Files that have just reached OneDrive, a list of paths in the sync folder.
+    arrived = Signal(list)
 
     def __init__(self, *, endpoint: Callable[[], Any],
                  run: Callable[[Callable, Callable], Any],
@@ -142,6 +144,8 @@ class UploadTracker(QObject):
         self._asking = False
         if result is not None:
             self.take(*result)
+            if result[1]:
+                self.arrived.emit(sorted(result[1]))
 
     def take(self, queue: list[QueueItem], arrived: set[str],
              gone: set[str]) -> None:

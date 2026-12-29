@@ -483,3 +483,27 @@ def test_a_theme_change_does_not_wait_for_the_portal(qapp, monkeypatch):
         assert not manager.is_dark()
     finally:
         manager.stop()
+
+
+# ── what the file manager is told ────────────────────────────────────────────
+
+def test_an_uploaded_file_stops_waiting_before_the_next_scan(store, tmp_path):
+    """A scan during a pause found 359 files waiting, and they still were for the
+    file manager after OneDrive had them all: the next scan was hours away."""
+    import json
+
+    from onedriveui.models import CacheEntry, FileState
+    from onedriveui.sync.filestate import FileStateService
+
+    sidecar = {"Size": 3, "Rs": [{"Pos": 0, "Size": 3}], "Fingerprint": "x"}
+    (tmp_path / "a").write_text(json.dumps({**sidecar, "Dirty": True}))
+    repo_files.upsert_cache_rows("onedrive", [
+        CacheEntry(rel_path="a", size=3, dirty=True, state=FileState.DIRTY)], 1,
+        writer=store)
+    store.flush()
+    states = FileStateService(ACCOUNT, writer=store)
+    states._cache_info = SimpleNamespace(path_meta=tmp_path, path=tmp_path)
+    states.refresh_overlays()
+    assert states.status("a").state is FileState.DIRTY
+    (tmp_path / "a").write_text(json.dumps({**sidecar, "Dirty": False}))
+    assert states.status("a").state is FileState.LOCAL

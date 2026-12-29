@@ -6,6 +6,7 @@ The order is stated by :data:`onedriveui.app.STARTUP_ORDER`.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Final
 
 from onedriveui import config
@@ -344,6 +345,10 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     if ipc is not None:
         _wire_ipc(ipc, account, filestate, supervisor)
         watch_visited(account.id, changes)
+        # It asks again about a waiting file only a few times, and a pause or a
+        # long queue outlasts that.
+        uploads.arrived.connect(lambda names: ipc.broadcast_invalidate(
+            [str(Path(account.sync_root).expanduser() / name) for name in names]))
 
     return Engine(account=account, writer=writer, supervisor=supervisor,
                   desired_bandwidth=_bandwidth_state(cfg),

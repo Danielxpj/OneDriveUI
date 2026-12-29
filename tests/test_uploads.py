@@ -61,3 +61,17 @@ def test_a_file_or_two_are_left_to_the_feed(tracker):
 def test_the_folder_they_have_in_common():
     assert common_folder(["A/B/1", "A/B/C/2"]) == "A/B"
     assert common_folder(["A/1", "2"]) == ""
+
+
+def test_what_arrives_is_announced(qapp):
+    """The file manager asks about a waiting file only a few times by itself."""
+    tracker = UploadTracker(endpoint=lambda: None, run=lambda work, done: None)
+    seen: list[list[str]] = []
+    tracker.arrived.connect(seen.append)
+    try:
+        tracker._answer((items("b", "c"), {"a"}, set()))
+        tracker._answer((items("b", "c"), set(), set()))
+        tracker._answer(None)
+        assert seen == [["a"]]
+    finally:
+        tracker.stop()

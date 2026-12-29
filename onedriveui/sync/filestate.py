@@ -99,7 +99,6 @@ class FileStateService(QObject):
         #: Paths the user excluded. Small, and read once per change.
         self._excluded: set[str] = set()
         self._pinned: set[str] = set()
-        self._dirty: set[str] = set()
         #: Whether a cache scan has ever completed for this account. Decides
         #: what a path with no row means; see `_merge`. ``None`` until asked.
         self._scanned: bool | None = None
@@ -248,7 +247,9 @@ class FileStateService(QObject):
         if rel_path in self._errored:
             return FileStatus(rel_path=rel_path, state=FileState.ERROR,
                               size=size, bytes_local=local, has_error=True)
-        if rel_path in self._dirty or state is FileState.DIRTY:
+        # Only ever from the row, which was read from the disk just now if it could
+        # be. What the last scan found waiting has usually been uploaded since.
+        if state is FileState.DIRTY:
             return FileStatus(rel_path=rel_path, state=FileState.DIRTY,
                               size=size, bytes_local=local)
         if rel_path in self._pinned and state is FileState.LOCAL:
@@ -265,7 +266,7 @@ class FileStateService(QObject):
     def refresh_overlays(self) -> None:
         """Reload the small sets the merge consults.
 
-        Pins, exclusions, dirty paths and errored paths are each a few hundred
+        Pins, exclusions and errored paths are each a few hundred
         rows at most, so they live in memory and are refreshed on their own
         signals. Joining them per lookup would blow the IPC budget on the file
         manager's UI thread.
@@ -273,7 +274,6 @@ class FileStateService(QObject):
         try:
             self._pinned = {p.rel_path for p in repo_files.pins(self.account.id)}
             self._excluded = set(repo_files.excluded_paths(self.account.id))
-            self._dirty = set(repo_files.dirty_paths(self.account.id))
             self._errored = {i.rel_path for i in repo_sync.open_issues(self.account.id)
                              if i.rel_path}
         except Exception:  # noqa: BLE001
