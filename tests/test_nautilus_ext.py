@@ -164,6 +164,17 @@ def reply(env, peer, frame) -> None:
     env.provider._link._readable()
 
 
+def test_loading_it_connects_to_nothing(env):
+    """Nautilus may import the module twice and create providers it never calls."""
+    assert not env.provider._link.is_open
+    assert env.glib.timers == env.glib.watches == {}
+
+
+def test_the_connection_never_blocks(env):
+    env.provider.update_file_info(make(env, "f"))
+    assert env.provider._link._sock.getblocking() is False
+
+
 def test_a_silent_engine_does_not_hold_the_window(env):
     """It was up to 200 ms per file: twenty seconds for a hundred of them."""
     files = [make(env, f"f{i}") for i in range(100)]

@@ -165,18 +165,6 @@ class TestExtensionSafety:
                 assert node.slice.value != 0, \
                     f"line {node.lineno}: indexes [0] on a possibly empty list"
 
-    def test_the_socket_setup_is_guarded_against_the_double_import(self):
-        """Nautilus imports the module twice per launch cycle — once to
-        enumerate the providers and once to instantiate them."""
-        source = ext_source()
-        assert "_CLIENT_LOCK" in source
-        assert "threading.Lock()" in source
-
-    def test_it_never_blocks_without_a_timeout(self):
-        """This runs on Nautilus's UI thread, where a blocking call is a frozen
-        file manager."""
-        assert "settimeout" in ext_source()
-
 
 # ═════════════════════════════════════════════════════════════════════════════
 # The composition root
