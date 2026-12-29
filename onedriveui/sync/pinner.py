@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Final
@@ -68,6 +69,9 @@ __all__ = ["Pinner", "RepinWatcher", "hydrate_file", "EVICTOR_LOG_MARKER"]
 #: file the user never pinned.
 EVICTOR_LOG_MARKER: Final = "Removing old cache file not in use"
 
+#: How often one download reports how far it is.
+_PROGRESS_EVERY_S: Final = 0.25
+
 
 def hydrate_file(path: Path | str, *,
                  block: int = HYDRATE_BLOCK_BYTES,
@@ -96,15 +100,17 @@ def hydrate_file(path: Path | str, *,
     path = Path(path)
     total = path.stat().st_size
     done = 0
+    # One buffer for the whole file: what is read is thrown away.
+    buffer = bytearray(max(1, min(block, total or block)))
     with open(path, "rb", buffering=0) as handle:
         while True:
             if cancel is not None and cancel():
                 log.info("hydration of %s cancelled after %d bytes", path, done)
                 break
-            chunk = handle.read(block)
-            if not chunk:
+            count = handle.readinto(buffer)
+            if not count:
                 break
-            done += len(chunk)
+            done += count
             if progress is not None:
                 progress(done, total)
     return done
@@ -126,6 +132,8 @@ class Pinner(QObject):
             headless ``--state`` mode can live with.
         run: ``(work, done) -> None``: ``work`` on a worker, then ``done`` with its
             result on this thread. ``None`` runs both inline.
+        walk: The same for listing folders through the mount, which can take
+            minutes and must not keep "Free up space" waiting. ``None`` is `run`.
         parent: Qt parent.
 
     Signals:
@@ -151,6 +159,7 @@ class Pinner(QObject):
         activity: Any = None,
         submit: Any = None,
         run: Any = None,
+        walk: Any = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -161,7 +170,9 @@ class Pinner(QObject):
         self._activity = activity
         self._submit = submit
         self._run = run
+        self._walk = walk or run
         self._active: dict[str, bool] = {}
+        #: Those of `_active` that are to stop. Their place is taken until they do.
         self._cancelled: set[str] = set()
         #: Files waiting for one of the three places, in order. The pins on disk
         #: are the lasting record; :meth:`resume` refills this after a restart.
@@ -190,7 +201,6 @@ class Pinner(QObject):
         """
         repo_files.set_pin(self.account.id, rel_path, mode="pinned",
                            writer=self._writer)
-        self._cancelled.discard(rel_path)
         self._emit_state(rel_path, FileState.PINNED)
         self._in_background(
             lambda: self._expand(rel_path, recursive),
@@ -209,7 +219,14 @@ class Pinner(QObject):
         log.info("resuming %d unfinished downloads", len(todo))
 
         def expand() -> list[tuple[str, list[str]]]:
-            return [(rel, self._expand(rel, True)) for rel in todo]
+            found = []
+            for rel in todo:
+                try:
+                    found.append((rel, self._expand(rel, True)))
+                except OSError:
+                    log.warning("could not list %s; it stays unfinished", rel,
+                                exc_info=True)
+            return found
 
         def fetch(found: list[tuple[str, list[str]]]) -> None:
             for rel, targets in found:
@@ -222,10 +239,17 @@ class Pinner(QObject):
         self._fetch(rel_path, [rel_path])
 
     def _in_background(self, work: Any, done: Any) -> None:
-        if self._run is None:
+        if self._walk is None:
             done(work())
         else:
-            self._run(work, done)
+            self._walk(work, done)
+
+    def _want(self, targets: Iterable[str]) -> None:
+        """Put files in the queue, unless they are being downloaded already."""
+        for target in targets:
+            if target not in self._active or target in self._cancelled:
+                self._waiting[target] = None
+        self._fill()
 
     def _fetch(self, rel_path: str, targets: list[str]) -> None:
         """Queue the files of one pin, which is satisfied once all have arrived."""
@@ -235,11 +259,7 @@ class Pinner(QObject):
                                               writer=self._writer)
                 return
             self._folders[rel_path] = set(targets)
-        for target in targets:
-            self._cancelled.discard(target)
-            if target not in self._active:
-                self._waiting[target] = None
-        self._fill()
+        self._want(targets)
 
     def _forget(self, rel_path: str) -> None:
         """Drop what is still waiting for a pin that has been taken back."""
@@ -352,10 +372,10 @@ class Pinner(QObject):
 
     def _clear_pins_beneath(self, rel_path: str) -> None:
         beneath = rel_path.rstrip("/") + "/"
-        for pin in repo_files.pins(self.account.id):
-            if pin.rel_path.startswith(beneath):
-                repo_files.clear_pin(self.account.id, pin.rel_path,
-                                     writer=self._writer)
+        repo_files.clear_pins(
+            self.account.id,
+            [pin.rel_path for pin in repo_files.pins(self.account.id)
+             if pin.rel_path.startswith(beneath)], writer=self._writer)
 
     def free_up_all(self) -> int:
         """Free every cached file that is safe to free, on a worker if there is one.
@@ -375,12 +395,14 @@ class Pinner(QObject):
             for rel_path, why in refused:
                 self._refuse(rel_path, why)
             pinned = {pin.rel_path for pin in repo_files.pins(self.account.id)}
-            for rel_path in pinned.intersection(paths):
-                repo_files.clear_pin(self.account.id, rel_path,
-                                     writer=self._writer)
+            repo_files.clear_pins(self.account.id, pinned.intersection(paths),
+                                  writer=self._writer)
             log.info("freed %d bytes for %s", total, self.account.id)
 
-        self._in_background(self._evict_all, done)
+        if self._run is None:
+            done(self._evict_all())
+        else:
+            self._run(self._evict_all, done)
         return total
 
     def _evict_all(self) -> tuple[int, list[str], list[tuple[str, str]]]:
@@ -431,29 +453,20 @@ class Pinner(QObject):
         """
         def record() -> list[str]:
             targets = self._expand("", True)
-            for rel_path in targets:
-                repo_files.set_pin(self.account.id, rel_path, mode="pinned",
-                                   writer=self._writer)
+            repo_files.set_pins(self.account.id, targets, writer=self._writer)
             return targets
 
-        def fetch(targets: list[str]) -> None:
-            for rel_path in targets:
-                self._cancelled.discard(rel_path)
-                if rel_path not in self._active:
-                    self._waiting[rel_path] = None
-            self._fill()
-
-        self._in_background(record, fetch)
+        self._in_background(record, self._want)
 
     def cancel(self, rel_path: str) -> None:
         """Stop hydrating one item. Whatever arrived stays cached."""
         self._waiting.pop(rel_path, None)
-        self._cancelled.add(rel_path)
-        self._active.pop(rel_path, None)
+        if rel_path in self._active:
+            self._cancelled.add(rel_path)
 
     def active(self) -> int:
         """How many hydrations are running."""
-        return len(self._active)
+        return len(self._active) - len(self._cancelled)
 
     def sizing(self, rel_path: str) -> tuple[int, int]:
         """``(bytes local, bytes total)`` for a progress bar.
@@ -490,8 +503,19 @@ class Pinner(QObject):
         target = root / rel_path
         if not recursive or not target.is_dir():
             return [rel_path]
-        return [str(p.relative_to(root)) for p in sorted(target.rglob("*"))
-                if p.is_file()]
+        # `walk` learns what is a folder from the listing itself. Asking for each
+        # entry was one more request to the mount per file.
+        found: list[str] = []
+        failed: list[OSError] = []
+        for folder, folders, names in os.walk(target, onerror=failed.append):
+            folders.sort()
+            inside = os.path.relpath(folder, root)
+            prefix = "" if inside == "." else inside + "/"
+            found += [prefix + name for name in sorted(names)]
+        if failed and not found:
+            # Not an empty folder, whose pin would count as satisfied.
+            raise failed[0]
+        return found
 
     def _fill(self) -> None:
         """Start waiting files until every place is taken.
@@ -503,8 +527,13 @@ class Pinner(QObject):
             return
         self._filling = True
         try:
-            while self._waiting and len(self._active) < self.MAX_CONCURRENT_PINS:
-                rel_path = next(iter(self._waiting))
+            while len(self._active) < self.MAX_CONCURRENT_PINS:
+                # One that was cancelled and asked for again waits until its
+                # first download has stopped, or two would read the same file.
+                rel_path = next((target for target in self._waiting
+                                 if target not in self._active), None)
+                if rel_path is None:
+                    break
                 del self._waiting[rel_path]
                 self._start_hydration(rel_path)
         finally:
@@ -513,6 +542,7 @@ class Pinner(QObject):
     def _on_ended(self, rel_path: str, arrived: bool) -> None:
         """One file is done, or failed: its place is free."""
         self._active.pop(rel_path, None)
+        self._cancelled.discard(rel_path)
         if arrived:
             self._arrived(rel_path)
         self._fill()
@@ -537,10 +567,21 @@ class Pinner(QObject):
     def _hydrate(self, rel_path: str) -> None:
         path = Path(self.account.sync_root).expanduser() / rel_path
         arrived = False
+        told = 0.0
+
+        def progress(done: int, total: int) -> None:
+            # A block takes milliseconds when it is on this disk already, and
+            # every report wakes the GUI thread.
+            nonlocal told
+            now = time.monotonic()
+            if done >= total or now - told >= _PROGRESS_EVERY_S:
+                told = now
+                self._on_progress(rel_path, done, total)
+
         try:
             hydrate_file(
                 path,
-                progress=lambda done, total: self._on_progress(rel_path, done, total),
+                progress=progress,
                 cancel=lambda: rel_path in self._cancelled)
         except OSError:
             log.warning("could not hydrate %s", rel_path, exc_info=True)

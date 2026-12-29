@@ -316,7 +316,8 @@ class PauseManager(QObject):
                 control plane has no queue at all. ``None`` is a no-op.
 
         Returns:
-            How many items were deferred. Items already uploading are skipped
+            How many items were deferred. Those that are held for a good while
+            yet are left alone and not counted. Items already uploading are skipped
             and not counted: rclone ignores an expiry change on an item that has
             started, and counting it would make the UI claim a pause that did
             not happen.
@@ -331,7 +332,8 @@ class PauseManager(QObject):
         if ep is None or effective is PauseReason.NONE:
             return 0
         try:
-            deferred = vfs.defer_uploads(ep, DEFER_HORIZON_S)
+            deferred = vfs.defer_uploads(ep, DEFER_HORIZON_S,
+                                         renew_below=DEFER_HORIZON_S / 2)
         except RC_FAILURES:
             # A daemon that cannot be reached is not uploading either, so this
             # is a delay rather than a failure of the pause.

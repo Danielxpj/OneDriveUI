@@ -196,6 +196,8 @@ class DecisionCenter(QObject):
         laptop left closed for a week into a data-loss event, which is why
         Microsoft's own policy works this way too.
         """
+        if not repo_sync.pending_decisions(self.account.id):
+            return 0            # the usual answer, without waiting for a write
         expired = repo_sync.expire_decisions(self.account.id, writer=self._writer)
         if expired:
             log.info("%d decisions for %s expired unanswered; NOTHING was "

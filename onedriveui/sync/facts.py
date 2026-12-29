@@ -28,7 +28,7 @@ was true a moment ago — where a zeroed one is a lie that reads as "nothing is
 happening", which is exactly the wrong thing to tell the ladder.
 
 **Nothing expensive happens here.** Every source is a cheap local read
-(``/proc``, ``statvfs``, SQLite) or a value some asynchronous poller has already
+(``/proc``, the mount's root, SQLite) or a value some asynchronous poller has already
 cached. ARCHITECTURE §7.1 forbids synchronous network I/O on the GUI thread, so
 the expensive observations — ``operations/about`` for quota and token health,
 ``vfs/stats`` for the upload queue — arrive through injected providers that the
@@ -180,6 +180,9 @@ class FactCollector(QObject):
         power: A :class:`~onedriveui.platform.power.PowerPolicy`.
         bisync_state: Returns the current :class:`~onedriveui.models.BisyncState`.
         pin_jobs: Returns how many hydration jobs are running.
+        run: ``(work, done)``: ``work`` on a worker, then ``done`` with its result
+            on this thread, ``None`` if it failed. The daemons are asked through
+            it, and a tick uses what they answered last. Without it a tick waits.
         monotonic: The clock. Injected so a test can make a 1 500 ms budget
             elapse without sleeping.
         parent: Qt parent.
@@ -210,11 +213,16 @@ class FactCollector(QObject):
         power: Any = None,
         bisync_state: Callable[[], BisyncState] | None = None,
         pin_jobs: Callable[[], int] | None = None,
+        run: Callable[[Callable[[], Any], Callable[[Any], None]], Any] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self.account = account
+        self._run = run
+        #: What the daemons answered last, and whether they are being asked now.
+        self._daemons: tuple[DaemonHealth, str, bool] | None = None
+        self._asking = False
         self._rcd = rcd
         self._mountd = mountd
         self._stats = stats
@@ -245,6 +253,7 @@ class FactCollector(QObject):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
         self._interval_ms = TICK_IDLE_MS
+        self._hurried = False
         self._running = False
 
     # ── lifecycle ───────────────────────────────────────────────────────────
@@ -352,7 +361,21 @@ class FactCollector(QObject):
         if not self._running:
             return
         self._interval_ms = interval_for(reduce(facts), facts)
+        if self._hurried:
+            self._hurried = False
+            self._interval_ms = min(self._interval_ms, TICK_ACTIVE_MS)
         self._timer.start(self._interval_ms)
+
+    def hurry(self) -> None:
+        """Take the next tick soon, whatever the cadence says."""
+        if self._running:
+            self._hurried = True                # called from within a tick
+            self._timer.start(min(self._interval_ms, TICK_ACTIVE_MS))
+
+    def look_now(self) -> None:
+        """Take a tick as soon as the event loop gets to it."""
+        if self._running:
+            self._timer.start(0)
 
     def _on_timeout(self) -> None:
         if self._running:
@@ -447,12 +470,10 @@ class FactCollector(QObject):
         return sources
 
     def _read_mount(self) -> Mapping[str, Any]:
-        """`/proc/self/mounts` plus `statvfs` — invariant I6.
+        """`/proc/self/mounts` plus a `stat` of the root — invariant I6.
 
-        Cheap enough to do every tick: ``statvfs`` on a live rclone mount is
-        answered out of the VFS's cached ``about`` data and never touches the
-        network. This is first in the list because a stale mount is the one
-        hazard where every other read is about to block anyway.
+        Cheap enough to do every tick, and bounded: see ``mountd.is_live``. This
+        is first in the list because the ladder needs it most.
         """
         if self._mountd is None:
             return {"mount": MountHealth.DOWN}
@@ -463,27 +484,57 @@ class FactCollector(QObject):
 
         ``rcd.health()`` costs an ``rc/noop`` with a one-second timeout, which
         is why this is the one source with a cadence rather than running every
-        400 ms tick.
+        400 ms tick, and why a worker does the asking.
         """
-        out: dict[str, Any] = {"daemon_rcd": DaemonHealth.DOWN,
+        if self._run is None:
+            self._daemons = self._ask_daemons()
+        elif not self._asking:
+            self._asking = True
+            if self._mountd is not None:
+                # Finding an endpoint can save it, so not on the worker.
+                self._mountd.endpoint(self.account)
+            self._run(self._ask_daemons, self._daemons_answered)
+        if self._daemons is None:
+            # Nobody has answered yet, which is not the same as being down.
+            return {"daemon_rcd": DaemonHealth.STARTING,
+                    "daemon_mount": DaemonHealth.STARTING}
+
+        rcd, execute_id, serving = self._daemons
+        out: dict[str, Any] = {"daemon_rcd": rcd,
                                "daemon_mount": DaemonHealth.DOWN}
-        if self._rcd is not None:
-            out["daemon_rcd"] = self._rcd.health()
-            endpoint = self._rcd.endpoint()
-            if endpoint is not None and getattr(endpoint, "execute_id", ""):
-                out["execute_id"] = endpoint.execute_id
+        if execute_id:
+            out["execute_id"] = execute_id
         if self._mountd is not None:
             # The mount's own rc server is a separate process from the control
             # plane's. A mount can be UP with its rc port dead, which is exactly
             # the state in which a restart must refuse: we cannot prove that no
             # upload is in flight.
-            serving = self._mountd.is_serving(self.account)
             health = self._mountd.health(self.account)
             if serving:
                 out["daemon_mount"] = DaemonHealth.UP
             elif health is MountHealth.STARTING:
                 out["daemon_mount"] = DaemonHealth.STARTING
         return out
+
+    def _ask_daemons(self) -> tuple[DaemonHealth, str, bool]:
+        """``(control daemon, its executeId, does the mount's rc answer)``."""
+        health, execute_id = DaemonHealth.DOWN, ""
+        if self._rcd is not None:
+            health = self._rcd.health()
+            execute_id = getattr(self._rcd.endpoint(), "execute_id", "") or ""
+        return health, execute_id, (self._mountd is not None
+                                    and self._mountd.is_serving(self.account))
+
+    def _daemons_answered(
+            self, answer: tuple[DaemonHealth, str, bool] | None) -> None:
+        self._asking = False
+        if answer is None or answer == self._daemons:
+            return
+        self._daemons = answer
+        if self._running:
+            # News: do not leave it for the next tick, up to ten seconds away.
+            self._last_read.pop("daemons", None)
+            self.tick()
 
     def _read_persisted(self) -> Mapping[str, Any]:
         """The tables that make a hazard survive a crash.

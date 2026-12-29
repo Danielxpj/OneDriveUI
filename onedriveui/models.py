@@ -151,7 +151,7 @@ class MountHealth(StrEnum):
     DOWN     = "down"
     STARTING = "starting"
     UP       = "up"
-    STALE    = "stale"       # /proc line present but statvfs() raises ENOTCONN
+    STALE    = "stale"       # /proc line present but the root raises ENOTCONN
 
 
 class TokenHealth(StrEnum):

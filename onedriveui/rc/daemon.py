@@ -31,7 +31,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
+from collections.abc import Callable
 from typing import Any, Final, Protocol
 
 from PySide6.QtCore import QObject, Signal
@@ -265,6 +267,8 @@ class RcdSupervisor(QObject):
         self._proof_at: float = 0.0
         self._proof_pid: int = 0
         self._failures: list[float] = []
+        #: `health()` runs on a worker and changes what the others read.
+        self._lock = threading.RLock()
 
     # ── unit text ───────────────────────────────────────────────────────────
 
@@ -510,7 +514,13 @@ class RcdSupervisor(QObject):
             A refused foreign daemon keeps this at ``FOREIGN`` until it goes
             away, because "someone else owns your port" and "nothing is running"
             need different words in the UI and different fixes from the user.
+
+        Blocking, for up to two seconds: ``IOPool`` when there is a UI to freeze.
         """
+        with self._lock:
+            return self._observe()
+
+    def _observe(self) -> DaemonHealth:
         # `endpoint()`, not `self._endpoint`: a process that never called
         # `ensure_running()` has an empty field and a live daemon, and reporting
         # DOWN for a daemon that is running is the one answer a health check
@@ -594,10 +604,9 @@ class RcdSupervisor(QObject):
     def ensure_running(self) -> RcEndpoint:
         """Adopt the recorded daemon, or provision a new one, and prove it.
 
-        Called once at startup, before any other rc user exists. It blocks — for
-        at most ``startup_grace_s`` — which is correct here and nowhere else:
-        nothing can be drawn until the control plane answers, and this runs
-        beside the equally blocking database open and migration.
+        Called once at startup, before any other rc user exists. It blocks, for
+        at most ``startup_grace_s``. :meth:`ensure_running_in_background` is the
+        same without holding the thread that draws the UI.
 
         Returns:
             The proven endpoint, with ``pid``, ``starttime`` and ``execute_id``
@@ -610,6 +619,45 @@ class RcdSupervisor(QObject):
             DaemonUnavailable: The unit was started but never answered ``rc/noop``
                 within the grace period.
         """
+        with self._lock:
+            return self._adopt() or self._prove(self._launch())
+
+    def ensure_running_in_background(
+            self, run: Callable[[Callable[[], Any], Callable[[Any], None]], Any],
+            done: Callable[[Exception | None], None]) -> None:
+        """:meth:`ensure_running`, waiting for the daemon on a worker.
+
+        systemd is only spoken to on the calling thread, as D-Bus requires.
+
+        Args:
+            run: ``(work, done)``: ``work`` on a worker, then ``done`` with its
+                result back on this thread.
+            done: Called on this thread with what went wrong, or ``None``.
+        """
+        def caught(call: Callable[[], Any]) -> tuple[Any, Exception | None]:
+            try:
+                with self._lock:
+                    return call(), None
+            except Exception as exc:  # noqa: BLE001 - handed to `done`
+                return None, exc
+
+        def adopted(result: Any) -> None:
+            endpoint, error = result or (None, DaemonUnavailable(
+                "rc/noop", 503, {"error": "the check did not run"}))
+            if endpoint is not None or error is not None:
+                done(error)
+                return
+            launched, error = caught(self._launch)
+            if error is not None:
+                done(error)
+                return
+            run(lambda: caught(lambda: self._prove(launched)),
+                lambda proved: done(proved[1] if proved else None))
+
+        run(lambda: caught(self._adopt), adopted)
+
+    def _adopt(self) -> RcEndpoint | None:
+        """The recorded daemon if it runs and is ours, ``None`` if none runs."""
         recorded = self._endpoint or _endpoints.load_endpoints().get("rcd")
         if recorded is not None and recorded.port and is_alive(recorded, timeout_s=1.0):
             if not self.verify_ownership(recorded):
@@ -627,10 +675,10 @@ class RcdSupervisor(QObject):
                      self._endpoint.base_url, self._endpoint.pid,
                      self._endpoint.execute_id or "?")
             return self._endpoint
-        return self._provision()
+        return None
 
-    def _provision(self) -> RcEndpoint:
-        """Write, enable and start the unit, then wait for it and prove it."""
+    def _launch(self) -> RcEndpoint:
+        """Write, enable and start the unit. :meth:`_prove` waits for it."""
         port = _endpoints.pick_free_port(exclude=_endpoints.known_ports())
         user, password = _endpoints.generate_credentials()
         ep = RcEndpoint(kind="rcd", host="127.0.0.1", port=port,
@@ -654,7 +702,10 @@ class RcdSupervisor(QObject):
         # down while an orphan of its own goes on holding a port. Restart is the
         # only verb that means "make what is running match what I just wrote".
         self._systemd.restart(self._unit)
+        return ep
 
+    def _prove(self, ep: RcEndpoint) -> RcEndpoint:
+        """Wait for the daemon just started, and prove that it is the one."""
         if not self._wait_alive(ep):
             self._note_failure()
             self._set_health(DaemonHealth.DOWN)

@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
 import sys
 from typing import Any
 
@@ -399,9 +401,18 @@ def _run_gui(args: argparse.Namespace, *, show_settings: bool = False) -> int:
         if accounts:
             app.open_settings(args.account or accounts[0].id)
     try:
-        return app.exec()
+        code = app.exec()
     finally:
         guard.release()
+    if app.stuck:
+        # Everything has been stopped and written. What is left is a thread inside
+        # a system call that may never return, and Qt joins its threads on the way
+        # out: without this the process stays until systemd kills it.
+        logging.getLogger(__name__).warning(
+            "a worker is still waiting for the mount; leaving without it")
+        logging.shutdown()
+        os._exit(code)
+    return code
 
 
 def _open_folder(account_id: str | None) -> int:

@@ -66,15 +66,25 @@ def run_first_run(app: Application) -> None:
     services["auth"] = auth
 
     def sign_in() -> None:
-        try:
-            rcd.ensure_running()
-            endpoint = rcd.endpoint()
-            if endpoint is not None and getattr(endpoint, "port", 0):
-                rcd_client.set_endpoint(endpoint)
-            auth.start(WIZARD_REMOTE)
-        except Exception:  # noqa: BLE001 - reported, never a crash
-            log.exception("could not start sign-in")
-            BUS.auth_finished.emit(False, "could not start sign-in")
+        from onedriveui.platform.iopool import instance as io_pool
+
+        def run(work, done) -> None:
+            io_pool().submit(work, kind="rc", on_done=done,
+                             on_error=lambda _exc: done(None))
+
+        def daemon_tried(problem: Exception | None) -> None:
+            try:
+                if problem is not None:
+                    raise problem
+                endpoint = rcd.endpoint()
+                if endpoint is not None and getattr(endpoint, "port", 0):
+                    rcd_client.set_endpoint(endpoint)
+                auth.start(WIZARD_REMOTE)
+            except Exception:  # noqa: BLE001 - reported, never a crash
+                log.exception("could not start sign-in")
+                BUS.auth_finished.emit(False, "could not start sign-in")
+
+        rcd.ensure_running_in_background(run, daemon_tried)
 
     def signed_in(ok: bool, message: str) -> None:
         """Record the remote rclone just created as this client's account."""

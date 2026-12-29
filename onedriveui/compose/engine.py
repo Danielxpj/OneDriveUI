@@ -37,6 +37,8 @@ class Engine:
     on_first_attach: Any = None
     #: Why `bring_up()` could not mount, for `Application.start()` to report.
     mount_problem: Exception | None = None
+    #: `stop()` was called: nothing that was still on its way may start anything.
+    stopped: bool = False
 
     def state(self) -> SyncState:
         if self.supervisor is None:
@@ -65,18 +67,43 @@ class Engine:
         question would be a surprise.
 
         Blocking: ``ensure_running()`` waits for the daemon to answer
-        ``rc/noop``. It is called once, before the tick loop starts, so nothing
-        is polling while it waits.
+        ``rc/noop``. :meth:`bring_up_in_background` does not.
         """
-        errors: list[str] = []
-        self.mount_problem = None
+        problem: Exception | None = None
         rcd = self.services.get("rcd")
         if rcd is not None:
             try:
                 rcd.ensure_running()
             except Exception as exc:  # noqa: BLE001 - a dead daemon is a state,
-                errors.append(f"control daemon: {exc}")  # not a crash
-                log.error("could not start the control daemon", exc_info=True)
+                problem = exc         # not a crash
+        return self._bring_up_mount(problem)
+
+    def bring_up_in_background(self, done: Any) -> None:
+        """:meth:`bring_up` without freezing the UI while the daemon starts.
+
+        Args:
+            done: Called with what went wrong, on this thread, once everything was
+                tried. Not called if the engine is stopped first.
+        """
+        pool = self.services["pool"]
+
+        def run(work: Any, then: Any) -> None:
+            pool.submit(work, kind="rc", on_done=then,
+                        on_error=lambda _exc: then(None))
+
+        def daemon_tried(problem: Exception | None) -> None:
+            if not self.stopped:
+                done(self._bring_up_mount(problem))
+
+        self.services["rcd"].ensure_running_in_background(run, daemon_tried)
+
+    def _bring_up_mount(self, daemon_problem: Exception | None) -> list[str]:
+        """The second half of :meth:`bring_up`, given how the first one went."""
+        errors: list[str] = []
+        self.mount_problem = None
+        if daemon_problem is not None:
+            errors.append(f"control daemon: {daemon_problem}")
+            log.error("could not start the control daemon", exc_info=daemon_problem)
 
         mountd = self.services.get("mountd")
         if mountd is not None:
@@ -153,6 +180,7 @@ class Engine:
                 bandwidth.apply(self.desired_bandwidth)
 
     def stop(self) -> None:
+        self.stopped = True
         # Pollers first: each holds a QTimer and an in-flight request, and a
         # reply arriving after the supervisor is gone would be delivered into a
         # half-torn-down engine.

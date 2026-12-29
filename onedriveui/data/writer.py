@@ -65,10 +65,6 @@ _IDLE_GRACE_S: Final[float] = 0.005
 #: amount of work.
 _MAX_BATCH: Final[int] = 5_000
 
-#: Wake-up interval while the queue is empty, so :meth:`DbWriter.stop` is
-#: observed promptly even if no work ever arrives.
-_POLL_S: Final[float] = 0.05
-
 
 @dataclass(slots=True)
 class WriteOp:
@@ -192,8 +188,7 @@ class DbWriter(QThread):
                 batch = self._collect()
                 if batch is None:
                     break
-                if batch:
-                    self._apply(batch)
+                self._apply(batch)
         finally:
             self._drain_remaining()
             self._conn = None
@@ -204,14 +199,13 @@ class DbWriter(QThread):
 
         Returns:
             The operations to commit together, or ``None`` when the writer has
-            been told to stop. An empty list means "nothing arrived, loop
-            again" — never an empty transaction, which is what keeps the batch
-            count proportional to the work rather than to the wall clock.
+            been told to stop. Never an empty list.
+
+        Sleeps for as long as there is nothing to write: :meth:`stop` puts a
+        ``None`` in the queue, so there is no flag to wake up and look at. Looking
+        20 times a second made this the busiest thread of an idle client.
         """
-        try:
-            first = self._queue.get(timeout=_POLL_S)
-        except queue.Empty:
-            return None if self._stopping.is_set() else []
+        first = self._queue.get()
         if first is None:
             return None
 

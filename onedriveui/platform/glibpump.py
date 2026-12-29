@@ -30,8 +30,10 @@ decides this module is redundant:
   reproduces exactly that, in a subprocess.
 
 So the pump is redundant on one dispatcher and the only delivery mechanism on
-the other. It is cheap (a 50 ms no-op when Qt already drained the context) and
-it removes a silent, environment-dependent failure mode. It stays.
+the other. It asks which one it got. On a GLib one it does not touch the context,
+and only ticks once per :data:`HEARTBEAT_MS` as a watchdog: draining it 20 times a
+second woke an idle client 1.7 million times a day to find nothing. On any other
+one it drains every :data:`PUMP_MS`.
 
 Threading: `GLib.MainContext.default()` is iterated on the **GUI thread only**.
 Two threads iterating the same context is a race, and a `Gio` callback that
@@ -48,7 +50,8 @@ import time
 from typing import Final
 
 from gi.repository import GLib
-from PySide6.QtCore import QCoreApplication, QObject, Qt, QThread, QTimer
+from PySide6.QtCore import (QAbstractEventDispatcher, QCoreApplication, QObject, Qt,
+                            QThread, QTimer)
 
 from onedriveui.constants import GLIB_PUMP_MS
 from onedriveui.errors import SafetyRefusal
@@ -62,6 +65,11 @@ PUMP_MS: Final[int] = GLIB_PUMP_MS
 #: threshold named in the project risk register; it is not in `constants.py`
 #: because it is a property of this pump alone and no other module may tune it.
 WATCHDOG_MS: Final[int] = 200
+
+#: How often to tick when Qt delivers GLib's callbacks by itself. It measures how
+#: long the event loop was stuck, and it is what lets Python run its signal
+#: handlers (SIGTERM) while nothing else happens.
+HEARTBEAT_MS: Final[int] = 1000
 
 #: Hard ceiling on GLib **context iterations** per tick. One iteration
 #: dispatches every source ready at the same priority, so this bounds loop
@@ -124,6 +132,14 @@ def assert_gui_thread(what: str) -> None:
         )
 
 
+def qt_runs_glib() -> bool:
+    """Whether Qt's own event loop iterates GLib's default main context."""
+    dispatcher = QAbstractEventDispatcher.instance()
+    # QEventDispatcherGlib, or QPAEventDispatcherGlib with a platform plugin.
+    return (dispatcher is not None
+            and dispatcher.metaObject().className().endswith("EventDispatcherGlib"))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # The pump
 # ─────────────────────────────────────────────────────────────────────────────
@@ -165,6 +181,8 @@ class GlibPump(QObject):
         self._context = GLib.MainContext.default()
         self._timer: QTimer | None = None
         self._last_tick_perf = 0.0
+        #: Qt does the draining; this only watches. Decided by `start()`.
+        self.native = False
 
         self.ticks = 0
         self.iterations = 0
@@ -179,8 +197,13 @@ class GlibPump(QObject):
 
     @property
     def interval_ms(self) -> int:
-        """The timer period in milliseconds."""
+        """The period of the pump in milliseconds, when it has to pump."""
         return self._interval_ms
+
+    @property
+    def period_ms(self) -> int:
+        """The period of the timer: the heartbeat when Qt does the pumping."""
+        return max(self._interval_ms, HEARTBEAT_MS) if self.native else self._interval_ms
 
     @property
     def watchdog_ms(self) -> int:
@@ -221,19 +244,22 @@ class GlibPump(QObject):
                 "object exists."
             )
             return False
+        self.native = qt_runs_glib()
         if self._timer is None:
             timer = QTimer(self)
-            timer.setInterval(self._interval_ms)
-            # A coarse timer may drift by 5%% of the interval; D-Bus latency is
-            # user-visible (a toast action button that lags), so pay for precise.
-            timer.setTimerType(Qt.TimerType.PreciseTimer)
             timer.timeout.connect(self._tick)
             self._timer = timer
+        self._timer.setInterval(self.period_ms)
+        # When it delivers D-Bus the latency is user-visible (a toast's button that
+        # lags), so pay for precise; a heartbeat may wake up along with others.
+        self._timer.setTimerType(Qt.TimerType.CoarseTimer if self.native
+                                 else Qt.TimerType.PreciseTimer)
         self._last_tick_perf = time.perf_counter()
         self._timer.start()
         log.info(
-            "GLib pump started: %d ms interval, %d ms watchdog, %d iterations/tick max",
-            self._interval_ms, self._watchdog_ms, self._max_iterations,
+            "GLib pump started: %s, tick %d ms, watchdog %d ms",
+            "Qt delivers GLib's callbacks" if self.native else "pumping",
+            self.period_ms, self._watchdog_ms,
         )
         return True
 
@@ -304,15 +330,16 @@ class GlibPump(QObject):
         if self.ticks > 1:
             if gap_ms > self.max_gap_ms:
                 self.max_gap_ms = gap_ms
-            if gap_ms > self._interval_ms + self._watchdog_ms:
+            if gap_ms > self.period_ms + self._watchdog_ms:
                 self.stalls += 1
                 log.warning(
-                    "GLib pump stalled: %.0f ms since the previous iteration "
-                    "(interval %d ms) — D-Bus signals, notifications, metered "
-                    "detection and theme changes were frozen for that long",
-                    gap_ms, self._interval_ms,
+                    "GLib pump stalled: %.0f ms since the previous tick (every "
+                    "%d ms) — the event loop, and with it the windows, D-Bus and "
+                    "the file manager's answers, was frozen for that long",
+                    gap_ms, self.period_ms,
                 )
-        self.drain()
+        if not self.native:
+            self.drain()
 
     # ── observability ────────────────────────────────────────────────────────
 
@@ -325,6 +352,7 @@ class GlibPump(QObject):
         return {
             "running": self.is_running,
             "interval_ms": self._interval_ms,
+            "native": self.native,
             "watchdog_ms": self._watchdog_ms,
             "ticks": self.ticks,
             "iterations": self.iterations,
@@ -464,6 +492,7 @@ def shutdown() -> None:
 
 __all__ = [
     "GlibPump",
+    "HEARTBEAT_MS",
     "MAX_ITERATIONS_PER_TICK",
     "PUMP_MS",
     "THREAD_RULE",
@@ -474,6 +503,7 @@ __all__ = [
     "gui_thread",
     "install",
     "is_gui_thread",
+    "qt_runs_glib",
     "iterate",
     "shutdown",
 ]

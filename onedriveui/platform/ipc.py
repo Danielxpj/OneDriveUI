@@ -108,6 +108,9 @@ LINE_SEP: Final[bytes] = b"\n"
 #: what one peer can make us buffer.
 MAX_LINE_BYTES: Final[int] = 4 * 1024 * 1024
 
+#: What a peer may leave unread before it is taken for dead.
+MAX_UNREAD_BYTES: Final[int] = 4 * 1024 * 1024
+
 #: Requests dropped per connection before it is closed. A peer that keeps
 #: sending junk is broken, not a client.
 MAX_BAD_REQUESTS: Final[int] = 8
@@ -448,10 +451,11 @@ class IpcServer(QObject):
             self._forget(peer)
             self._release(peer)
             return
-        while LINE_SEP in buffer:
-            raw, _, rest = bytes(buffer).partition(LINE_SEP)
-            buffer.clear()
-            buffer += rest
+        *lines, rest = bytes(buffer).split(LINE_SEP)
+        buffer[:] = rest
+        for raw in lines:
+            if peer not in self._peers:
+                return                  # closed by one of its own lines
             if raw.strip():
                 self._dispatch(peer, raw)
 
@@ -626,11 +630,26 @@ class IpcServer(QObject):
             if peer.state() != QLocalSocket.LocalSocketState.ConnectedState:
                 self._forget(peer)
                 continue
-            peer.write(frame)
-            peer.flush()
-            sent += 1
+            sent += self._write(peer, frame)
         log.debug("IPC pushed %d invalidation(s) to %d peer(s)", len(items), sent)
         return sent
+
+    def _write(self, peer: QLocalSocket, frame: bytes) -> bool:
+        """Hand a frame to a peer, or drop a peer that has stopped reading.
+
+        Qt keeps what the other side does not take, without a limit. A file
+        manager that hangs would have us remember every push until it is closed.
+        It connects again by itself.
+        """
+        if peer.bytesToWrite() > MAX_UNREAD_BYTES:
+            log.warning("IPC peer has %d bytes unread; closing it",
+                        peer.bytesToWrite())
+            self._forget(peer)
+            self._release(peer)
+            return False
+        peer.write(frame)
+        peer.flush()
+        return True
 
     def _send(self, peer: QLocalSocket, payload: Mapping[str, Any]) -> None:
         """Write one response frame.
@@ -641,8 +660,7 @@ class IpcServer(QObject):
         """
         if peer.state() != QLocalSocket.LocalSocketState.ConnectedState:
             return
-        peer.write(_encode(payload))
-        peer.flush()
+        self._write(peer, _encode(payload))
 
 
 class IpcClient:

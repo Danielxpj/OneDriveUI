@@ -109,6 +109,19 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
         writer = WRITER
         writer.start_writer()
 
+    pool = io_pool()
+
+    def on(kind: str) -> Any:
+        """``(work, done)``: ``work`` on a worker, ``done(None)`` if it failed."""
+        def run(work: Any, done: Any) -> None:
+            pool.submit(work, kind=kind, on_done=done,
+                        on_error=lambda _exc: done(None))
+        return run
+
+    # Asking rclone, and reading through the mount: different threads, because the
+    # second can take for ever. See `iopool.MOUNT_KINDS`.
+    on_pool, on_mount = on("rc"), on("mount")
+
     systemd = SystemdAdapter()
     rcd = RcdSupervisor(systemd,
                         rclone_path=cfg.get("advanced.rclone_path",
@@ -194,9 +207,11 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     # UI, which is the freeze §7.3 exists to prevent.
     pinner = Pinner(account, endpoint=mount_endpoint, writer=writer,
                     issues=issues, activity=activity,
-                    submit=lambda fn: io_pool().submit(fn, kind="hydrate"),
-                    run=lambda work, done: io_pool().submit(
-                        work, kind="evict", on_done=done))
+                    submit=lambda fn: pool.submit(fn, kind="hydrate"),
+                    run=lambda work, done: pool.submit(
+                        work, kind="evict", on_done=done),
+                    walk=lambda work, done: pool.submit(
+                        work, kind="mount", on_done=done))
     filestate = FileStateService(account, endpoint=mount_endpoint, writer=writer)
 
     # The two Settings actions that confirmed and then did nothing. `services`
@@ -233,7 +248,6 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
         # listen — silently taking the file manager integration down for both.
         ipc = _shared_ipc()
 
-    pool = io_pool()
     #: Filled in immediately below; the quota job needs the Supervisor that is
     #: being constructed with it.
     engine_ref: dict[str, Any] = {}
@@ -242,6 +256,10 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
         account, rcd=rcd, mountd=mountd, pause=pause, quota=quota,
         power=power, issues=issues, pinner=pinner, notifier=notifier,
         ipc=ipc, writer=writer,
+        # `--state` takes one observation and prints it, so it has to wait.
+        run=None if headless else on_pool,
+        look=None if headless else on_mount,
+        ask=None if headless else on("health"),
         # Four inputs the collector has always declared and never been given.
         # Without them `FactCollector` sees no transfers, an upload queue of
         # zero and no hydration jobs, so the ladder can only ever decide
@@ -287,11 +305,6 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     supervisor.collector.set_mount_enabled(
         bool(cfg.get("mount.enabled", True, account_id=account.id)))
 
-    # What asks rclone or the mount does it on the pool.
-    def on_pool(work: Any, done: Any) -> None:
-        pool.submit(work, kind="rc", on_done=done,
-                    on_error=lambda _exc: done(None))
-
     def retry_uploads(rel_path: str, report: Any) -> None:
         if pause.active() is not PauseReason.NONE:
             log.info("uploads are paused; %s was not tried again",
@@ -312,7 +325,7 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
         on_pool(work, report)
 
     issues._retry = retry_uploads
-    issues._run = on_pool
+    issues._run = on_mount
     issues._pinner = pinner
 
     def on_first_attach() -> None:
@@ -325,7 +338,7 @@ def build_engine(account: AccountInfo, *, cfg: Any = None,
     uploads = UploadTracker(endpoint=mount_endpoint, run=on_pool)
     vfs_probe.vfs_updated.connect(uploads.on_vfs)
     stats.transfers_updated.connect(uploads.on_transfers)
-    changes = ChangeWatcher(account, report=activity.record_change, run=on_pool)
+    changes = ChangeWatcher(account, report=activity.record_change, run=on_mount)
 
     # The file-manager integration, which was built and then never switched on.
     if ipc is not None:

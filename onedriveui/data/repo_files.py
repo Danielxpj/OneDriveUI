@@ -34,7 +34,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import sqlite3
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Final, Iterable, Mapping, Sequence
 
 from onedriveui.constants import (
     TRASH_RETENTION_DAYS_BUSINESS, TRASH_RETENTION_DAYS_PERSONAL,
@@ -145,7 +145,38 @@ def set_pin(
     """
     if mode not in PIN_MODES:
         raise ValueError(f"pin mode must be one of {PIN_MODES}, not {mode!r}")
-    sql = ("INSERT INTO pins (account_id, rel_path, mode, is_dir, "
+    params = (account_id, rel_path, mode, int(is_dir), utcnow_iso(),
+              bytes_total)
+    _w(writer).submit_sync(lambda conn: conn.execute(_SET_PIN, params), timeout_ms,
+                           urgent=False, label="set_pin")
+
+
+def set_pins(account_id: str, rel_paths: Iterable[str], *,
+             writer: DbWriter | None = None, timeout_ms: int = 60_000) -> None:
+    """:func:`set_pin` for many files at once, in one transaction.
+
+    Raises:
+        RuntimeError: They were not recorded within ``timeout_ms``.
+    """
+    now = utcnow_iso()
+    rows = [(account_id, rel_path, "pinned", 0, now, None) for rel_path in rel_paths]
+    if rows:
+        _w(writer).submit_sync(lambda conn: conn.executemany(_SET_PIN, rows),
+                               timeout_ms, urgent=False, label="set_pins")
+
+
+def clear_pins(account_id: str, rel_paths: Iterable[str], *,
+               writer: DbWriter | None = None) -> None:
+    """:func:`clear_pin` for many files at once. Does not wait for the commit."""
+    rows = [(account_id, rel_path) for rel_path in rel_paths]
+    if rows:
+        _w(writer).submit(
+            lambda conn: conn.executemany(
+                "DELETE FROM pins WHERE account_id = ? AND rel_path = ?", rows),
+            label="clear_pins")
+
+
+_SET_PIN: Final[str] = ("INSERT INTO pins (account_id, rel_path, mode, is_dir, "
            "requested_at, bytes_total, generation) VALUES (?,?,?,?,?,?,0) "
            "ON CONFLICT(account_id, rel_path) DO UPDATE SET "
            "  mode = excluded.mode,"
@@ -156,10 +187,6 @@ def set_pin(
            "                      THEN pins.satisfied_at ELSE NULL END,"
            "  last_error = NULL,"
            "  generation = pins.generation + 1")
-    params = (account_id, rel_path, mode, int(is_dir), utcnow_iso(),
-              bytes_total)
-    _w(writer).submit_sync(lambda conn: conn.execute(sql, params), timeout_ms,
-                           urgent=False, label="set_pin")
 
 
 def clear_pin(

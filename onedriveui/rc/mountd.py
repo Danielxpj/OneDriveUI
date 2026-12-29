@@ -54,6 +54,7 @@ from onedriveui.constants import (
 from onedriveui.errors import (ConfigError, DaemonUnavailable, MountLost, RcError,
                                SafetyRefusal)
 from onedriveui.models import AccountInfo, MountHealth, RcEndpoint
+from onedriveui.platform import bounded
 from onedriveui.rc import FUSERMOUNT3, RCLONE_DEFAULT
 from onedriveui.rc import endpoints as _endpoints
 from onedriveui.rc import guards
@@ -148,6 +149,10 @@ _STALE_ERRNOS = frozenset({
 
 _SECONDS_PER_HOUR = 3600
 
+#: How long :func:`is_live` waits for the mount. It is asked on the GUI thread, and
+#: a mount that is well answers in microseconds.
+LIVE_TIMEOUT_S = 0.25
+
 #: How long a restart held up by an upload waits before looking again.
 _RECHECK_LADDER_S = (10, 30, 60)
 
@@ -199,7 +204,7 @@ def rclone_mounts() -> list[tuple[str, Path]]:
 
 
 def is_live(mountpoint: Path | str | os.PathLike[str]) -> MountHealth:
-    """Invariant I6: liveness needs a ``/proc`` line **and** a working ``statvfs``.
+    """Invariant I6: liveness needs a ``/proc`` line **and** a root that answers.
 
     ``os.path.ismount()`` alone is not enough. After ``kill -9`` on an rclone
     mount the kernel keeps the mount entry, ``ismount()`` keeps saying ``True``,
@@ -211,24 +216,44 @@ def is_live(mountpoint: Path | str | os.PathLike[str]) -> MountHealth:
 
     Returns:
         ``DOWN`` when no ``fuse.rclone`` line names this path, ``STALE`` when one
-        does but ``statvfs()`` fails, and ``UP`` when both agree.
+        does but the mountpoint cannot be read, and ``UP`` when both agree.
 
-        ``statvfs()`` on a live rclone mount is answered from the VFS's cached
-        ``about`` data and does not touch the network, so this is cheap enough to
-        call on every fact tick.
+    ``stat()`` and not ``statvfs()``. rclone answers a ``statvfs()`` with the
+    drive's usage, and asks OneDrive for it, with the caller waiting, once per
+    ``--dir-cache-time``. That froze the client every hour for as long as the
+    cloud took: 38 seconds once. The root's attributes are in rclone's memory, and
+    a corpse fails both calls with the same errno (up to ``--attr-timeout`` later).
+
+    Never waits longer than :data:`LIVE_TIMEOUT_S`. A mount that is there and says
+    nothing is ``UP``: rclone is alive and busy, and calling it ``STALE`` would
+    detach it with whatever it is uploading.
     """
-    target = Path(os.path.realpath(os.path.expanduser(str(mountpoint))))
-    mounted = any(target == mount for _fs, mount in rclone_mounts())
+    mounted = {str(mount) for _fs, mount in rclone_mounts()}
     if not mounted:
         return MountHealth.DOWN
+    path = os.path.normpath(os.path.expanduser(str(mountpoint)))
+    return bounded.ask(f"the mount at {path}", lambda: _look(path, mounted),
+                       timeout_s=LIVE_TIMEOUT_S, default=MountHealth.UP)
+
+
+def _touch(path: str) -> None:
+    os.stat(path)
+
+
+def _look(path: str, mounted: set[str]) -> MountHealth:
+    """:func:`is_live`, for as long as it takes."""
+    # /proc has canonical paths, so only another spelling needs resolving.
+    target = path if path in mounted else os.path.realpath(path)
+    if target not in mounted:
+        return MountHealth.DOWN
     try:
-        os.statvfs(str(target))
+        _touch(target)
     except OSError as exc:
         if exc.errno in _STALE_ERRNOS:
             return MountHealth.STALE
         if exc.errno == errno.ENOENT:
             return MountHealth.DOWN
-        log.warning("statvfs(%s) failed with errno %s; treating the mount as stale",
+        log.warning("stat(%s) failed with errno %s; treating the mount as stale",
                     target, exc.errno)
         return MountHealth.STALE
     return MountHealth.UP

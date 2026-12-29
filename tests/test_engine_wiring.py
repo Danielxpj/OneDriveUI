@@ -235,7 +235,9 @@ class TestWholeDrive:
         pool.kinds.clear()
         engine.services["pinner"].download_all()
         engine.services["pinner"].free_up_all()
-        assert pool.kinds.count("evict") == 2
+        # Listing the drive goes through the mount, which can hang.
+        assert pool.kinds.count("mount") == 1
+        assert pool.kinds.count("evict") == 1
 
 
 class TestMountRules:

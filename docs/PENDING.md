@@ -1,6 +1,6 @@
 # OneDriveUI — Trabajo pendiente
 
-**Última actualización:** 2026-12-25
+**Última actualización:** 2026-12-29
 
 Sólo lo que sigue abierto y lo que conviene no olvidar. Lo que ya se hizo, y por qué, está en
 `git log`.
@@ -36,6 +36,11 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
 10. **El Centro de actividad nuevo está sin probar en la sesión real.** Sólo
     se ha dibujado con datos inventados y sin pantalla. Falta ver en GNOME Wayland dónde se abren la
     ventana y sus menús, "Open file" a través del portal, y una ráfaga real de miles de ficheros.
+11. **El rediseño contra bloqueos (29 de diciembre de 2026) está sin confirmar en el uso diario.** Pasa la suite,
+    y con un montaje desechable rclone congelado para la interfaz unos 250 ms una sola vez. Falta una sesión
+    real de varios días sin avisos `GLib pump stalled` en el diario.
+    El último paso del asistente (`SetupWizard.finalize`) todavía arranca rclone y monta en el hilo de la
+    interfaz: la ventana se queda quieta mientras tanto, sólo en la primera configuración.
 
 ---
 

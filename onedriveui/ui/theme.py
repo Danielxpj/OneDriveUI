@@ -17,6 +17,7 @@ Qt gotchas baked into this module:
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -47,6 +48,8 @@ except Exception:  # pragma: no cover
     _Gio = None
     _GLib = None
     _HAVE_GIO = False
+
+log = logging.getLogger(__name__)
 
 Surface = Literal["base", "layer"]
 
@@ -446,19 +449,27 @@ PORTAL_SVC = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 PORTAL_IF = "org.freedesktop.portal.Settings"
 PORTAL_NS = "org.freedesktop.appearance"
+PORTAL_TIMEOUT_MS = 1000
+PORTAL_KEYS = ("color-scheme", "accent-color", "contrast")
 
 
 def _read_portal(key: str):
     """Read one org.freedesktop.appearance key. Gio first (QDBusArgument cannot
-    demarshal the `(ddd)` accent struct), then the gdbus CLI, then None."""
+    demarshal the `(ddd)` accent struct), then the gdbus CLI, then None.
+
+    Waits for the answer, so only for when there is no window yet; see
+    :meth:`ThemeManager.refresh_soon`. No proxy: creating one asks for its
+    properties too, with nothing to say how long that may take."""
     if _HAVE_GIO:
         try:
-            proxy = _Gio.DBusProxy.new_for_bus_sync(
-                _Gio.BusType.SESSION, _Gio.DBusProxyFlags.NONE, None,
-                PORTAL_SVC, PORTAL_PATH, PORTAL_IF, None)
-            res = proxy.call_sync("ReadOne", _GLib.Variant("(ss)", (PORTAL_NS, key)),
-                                  _Gio.DBusCallFlags.NONE, 2000, None)
+            res = _Gio.bus_get_sync(_Gio.BusType.SESSION, None).call_sync(
+                PORTAL_SVC, PORTAL_PATH, PORTAL_IF, "ReadOne",
+                _GLib.Variant("(ss)", (PORTAL_NS, key)), None,
+                _Gio.DBusCallFlags.NONE, PORTAL_TIMEOUT_MS, None)
             return res.unpack()[0]
+        except _GLib.Error as exc:
+            if exc.matches(_Gio.io_error_quark(), _Gio.IOErrorEnum.TIMED_OUT):
+                return None         # gdbus would only wait for it again
         except Exception:
             pass
     try:
@@ -1141,6 +1152,7 @@ class ThemeManager(QObject):
         self.use_system_accent: bool = False
         self._app = None
         self._started = False
+        self._asked = 0
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(self.DEBOUNCE_MS)
@@ -1183,8 +1195,44 @@ class ThemeManager(QObject):
 
     # ── state ────────────────────────────────────────────────────────────
     def refresh(self) -> None:
-        """Re-read every appearance key from the portal."""
-        cs = _read_portal("color-scheme")     # 0 no preference, 1 dark, 2 light
+        """Re-read every appearance key from the portal, and wait for it."""
+        self._take({key: _read_portal(key) for key in PORTAL_KEYS})
+
+    def refresh_soon(self) -> None:
+        """Re-read them without waiting, then repaint.
+
+        For when there are windows: the portal can be slow exactly when the
+        desktop is changing theme, and this used to stop them until it answered.
+        """
+        if not _HAVE_GIO:
+            self.refresh()
+            self._schedule()
+            return
+        self._asked += 1
+        asked = self._asked
+
+        def answered(connection, result) -> None:
+            if asked != self._asked or _ACTIVE is not self:
+                return                          # a newer question is on its way
+            try:
+                values = connection.call_finish(result).unpack()[0]
+            except Exception:  # noqa: BLE001 - keep the theme there is
+                log.debug("the portal did not say what the theme is", exc_info=True)
+                return
+            self._take(values.get(PORTAL_NS, {}))
+            self._schedule()
+
+        try:
+            _Gio.bus_get_sync(_Gio.BusType.SESSION, None).call(
+                PORTAL_SVC, PORTAL_PATH, PORTAL_IF, "ReadAll",
+                _GLib.Variant("(as)", ([PORTAL_NS],)), None,
+                _Gio.DBusCallFlags.NONE, PORTAL_TIMEOUT_MS * 5, None, answered)
+        except Exception:  # noqa: BLE001 - no session bus
+            log.debug("could not ask the portal for the theme", exc_info=True)
+
+    def _take(self, values: dict) -> None:
+        """Adopt what the portal answered; a missing key is one it lacks."""
+        cs = values.get("color-scheme")       # 0 no preference, 1 dark, 2 light
         portal_dark: bool | None = None
         if cs is not None:
             try:
@@ -1201,11 +1249,11 @@ class ThemeManager(QObject):
         else:
             self._dark = portal_dark
 
-        ac = _read_portal("accent-color")     # (ddd) 0..1, or (-1,-1,-1) unset
+        ac = values.get("accent-color")     # (ddd) 0..1, or (-1,-1,-1) unset
         if isinstance(ac, (list, tuple)) and len(ac) == 3 and all(float(x) >= 0 for x in ac):
             self._system_accent = _hex(tuple(round(float(x) * 255) for x in ac))
 
-        hc = _read_portal("contrast")         # 0 normal, 1 high
+        hc = values.get("contrast")         # 0 normal, 1 high
         if hc is not None:
             try:
                 self._high_contrast = int(hc) == 1
@@ -1303,17 +1351,15 @@ class ThemeManager(QObject):
     # ── change plumbing ──────────────────────────────────────────────────
     @Slot(str, str, _QDBusVariant)
     def _onSettingChanged(self, ns: str, key: str, value) -> None:
-        if ns != PORTAL_NS or key not in ("color-scheme", "accent-color", "contrast"):
+        if ns != PORTAL_NS or key not in PORTAL_KEYS:
             return
         # The struct payload cannot be demarshalled by QDBusArgument, so every
         # change re-reads through Gio rather than trusting the signal argument.
-        self.refresh()
-        self._schedule()
+        self.refresh_soon()
 
     @Slot()
     def _on_qt_hint(self, *_args) -> None:
-        self.refresh()
-        self._schedule()
+        self.refresh_soon()
 
     def _schedule(self) -> None:
         self._timer.start()

@@ -10,6 +10,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from PySide6.QtCore import QTimer
+
 from onedriveui.models import AccountInfo, PauseReason, RecoveryAction
 
 log = logging.getLogger(__name__)
@@ -142,11 +144,24 @@ def _run_command(verb: str, paths: Any, request: Any = None) -> None:
     except ValueError:
         log.warning("file manager asked for unknown verb %r", verb)
         return
-    for supervisor, rel in _owned(paths):
+    _carry_out(action, _owned(paths))
+
+
+#: Items of one command carried out before the event loop gets its turn. Each can
+#: wait for a database commit, and a selection can be thousands of files.
+_AT_ONCE = 16
+
+
+def _carry_out(action: RecoveryAction, items: list[tuple[Any, str]]) -> None:
+    for supervisor, rel in items[:_AT_ONCE]:
         try:
             supervisor.do(action, rel_path=rel)
         except Exception:  # noqa: BLE001 - one bad path must not kill the rest
-            log.exception("%s failed for %s", verb, rel)
+            log.exception("%s failed for %s", action.value, rel)
+    rest = items[_AT_ONCE:]
+    if rest:
+        QTimer.singleShot(0, lambda: _carry_out(action, rest) if _IPC_ACCOUNTS
+                          else None)
 
 
 #: The one Nautilus server for this process. Created on first use.

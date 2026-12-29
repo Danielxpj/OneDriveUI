@@ -224,9 +224,18 @@ class AboutPage(SettingsPage):
     def _on_reclaim(self) -> None:
         if self._supervisor is None:
             return
-        freed = self._supervisor.reclaim_orphaned_cache()
-        log.info("reclaimed %s of orphaned cache", human_bytes(freed))
-        self.reclaimed.emit(freed)
+        from onedriveui.platform.iopool import instance as io_pool
+
+        def done(freed: int) -> None:
+            log.info("reclaimed %s of orphaned cache", human_bytes(freed))
+            try:
+                self.reclaimed.emit(freed)
+            except RuntimeError:
+                return                  # the window was closed meanwhile
+
+        # Tens of gigabytes can be a lot of files to delete.
+        io_pool().submit(self._supervisor.reclaim_orphaned_cache, kind="evict",
+                         on_done=done)
 
     def _on_diagnostics(self) -> None:
         """Build the bundle. **Redacted before anything is written.**

@@ -523,7 +523,7 @@ def retry_uploads(ep: RcEndpoint, rel_path: str = "") -> int:
     return len(waiting)
 
 
-def defer_uploads(ep: RcEndpoint, seconds: float, *,
+def defer_uploads(ep: RcEndpoint, seconds: float, *, renew_below: float | None = None,
                   timeout_s: float = 4.0) -> int:
     """Hold every queued upload for ``seconds`` — **this is how pause works**.
 
@@ -545,6 +545,8 @@ def defer_uploads(ep: RcEndpoint, seconds: float, *,
         seconds: How long to hold the queue, from now. Must be positive — a
             negative value is :func:`force_upload_now`'s job and passing one here
             would silently flush the queue the caller meant to freeze.
+        renew_below: Leave alone what is held for at least this long already.
+            Each item is a request, and a pause asks again every few seconds.
         timeout_s: Socket timeout per item.
 
     Returns:
@@ -566,7 +568,8 @@ def defer_uploads(ep: RcEndpoint, seconds: float, *,
             f"(see force_upload_now)")
     deferred = 0
     for item in queue(ep, timeout_s=timeout_s):
-        if item.uploading:
+        if item.uploading or (renew_below is not None
+                              and item.expiry >= renew_below):
             continue
         try:
             call_blocking(ep, "vfs/queue-set-expiry",

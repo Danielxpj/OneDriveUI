@@ -197,7 +197,7 @@ These are enforced in code by `onedriveui/rc/guards.py`, which raises `SafetyRef
 | **I3** | Nothing whose VFS sidecar has `Dirty: true`, or whose name appears in `vfs/queue`, may be evicted, force-unmounted, or bisync'd around. | A dirty cache item is an un-uploaded local change that exists **nowhere else**. Deleting it is unrecoverable data loss. |
 | **I4** | Cache paths are always read from `vfs/stats.diskCache.path` / `.pathMeta`. They are never derived by hand. | Hand-derivation misses the `{HASH}` suffix, a remote sub-path, and `--cache-dir`. |
 | **I5** | Eviction unlinks the **meta sidecar first, then the data file**. | A crash between the two then leaves a data file with no metadata, which rclone correctly treats as uncached. The reverse leaves metadata claiming ranges that no longer exist. |
-| **I6** | Mount liveness requires **both** a `/proc/self/mounts` line with fstype `fuse.rclone` **and** a `statvfs()` that does not raise. | After a `SIGKILL` the `/proc` line survives and every access returns `ENOTCONN` (errno 107); `os.path.ismount()` returns `True` for that dead mount **[V]**. |
+| **I6** | Mount liveness requires **both** a `/proc/self/mounts` line with fstype `fuse.rclone` **and** a mountpoint whose `stat()` does not raise. Not `statvfs()`: rclone answers it by asking OneDrive for the usage, once per `--dir-cache-time`, with the caller waiting **[V]**. Never waited for longer than 250 ms; no answer is not `STALE`. | After a `SIGKILL` the `/proc` line survives and every access returns `ENOTCONN` (errno 107); `os.path.ismount()` returns `True` for that dead mount **[V]**. |
 | **I7** | Exactly one VFS per rclone process, and `mount/mount` is never called. | A duplicate VFS is permanently unaddressable (`vfs/list` reports `[0]`/`[1]` names every other `vfs/*` call rejects, and `fscache/clear` does not help) **[V]**. |
 | **I8** | `operations/cleanup` is never called on a OneDrive remote, anywhere in the codebase. | On OneDrive, `cleanup` deletes **file versions**, not the trash, contradicting its own help text — and version deletion is unsupported on Personal **[V]**. |
 | **I9** | `--onedrive-no-versions` and `--onedrive-hard-delete` are never set on a `drive_type=personal` remote. | Personal drives cannot delete versions and do not implement `permanentDelete`. |
@@ -542,7 +542,7 @@ the tick.
 |---|---|---|---|
 | `daemon_rcd` | `DaemonHealth` | systemd `ActiveState` + `rc/noop` + ownership proof | 2 s |
 | `daemon_mount` | `DaemonHealth` | same, against the mount's rc | 2 s |
-| `mount` | `MountHealth` | `/proc/self/mounts` + `statvfs` (I6) | 2 s |
+| `mount` | `MountHealth` | `/proc/self/mounts` + `stat` of the root (I6), at most 250 ms | 2 s |
 | `execute_id` | `str \| None` | `job/list.executeId` | 5 s |
 | `account_configured` | `bool` | `config/listremotes` | event |
 | `token` | `TokenHealth` | `operations/about` result classified by `errors.AUTH_PATTERNS` | 5 min, and on any error |
@@ -634,7 +634,7 @@ Persisted in the `latches` table, cleared only by an explicit action or a contra
 ```mermaid
 flowchart TD
     subgraph OBS["Observed each tick — nothing remembered"]
-        K["kernel<br/>/proc/self/mounts · statvfs · inotify"]
+        K["kernel<br/>/proc/self/mounts · stat · inotify"]
         R["rclone rc<br/>core/stats · vfs/stats · vfs/queue · about"]
         D["disk<br/>vfsMeta sidecars · bisync .lst/.lck · systemd state"]
         B["session bus<br/>NetworkMonitor · PowerProfileMonitor"]
@@ -719,7 +719,8 @@ Everything Qt and everything I/O-cheap:
   writes stats and logs to **stderr** and `lsjson` data to **stdout** — both channels must be drained, and
   `readyReadStandardOutput` delivers arbitrary byte chunks, not lines **[V]**, so both are line-buffered.
 - **The GLib pump**: `QTimer(50 ms) → GLib.MainContext.default().iteration(False)`. This is **mandatory and
-  load-bearing**. PySide6 6.11.2's `QDBusArgument` cannot marshal a `uint32`, so
+  load-bearing** unless Qt's own dispatcher is a GLib one, as it normally is: then it drains nothing and
+  only ticks once a second, as a watchdog. PySide6 6.11.2's `QDBusArgument` cannot marshal a `uint32`, so
   `org.freedesktop.Notifications.Notify` (signature `susssasa{sv}i`) is uncallable from QtDBus **[V]**.
   Once GLib is pumped, `Gio.NetworkMonitor`, `Gio.PowerProfileMonitor`, `Gio.FileMonitor`, the XDG portal
   theme watcher and `org.freedesktop.systemd1` all come free with **no extra threads**. If this pump stalls,
@@ -728,7 +729,7 @@ Everything Qt and everything I/O-cheap:
   (`IN_DELETE`) and re-pin. `Gio.FileMonitor` handles the sync root (inotify is verified working on the
   rclone FUSE mount for **local** changes **[V]**; remote changes arrive only via `--poll-interval`).
 - **Timers**: fact tick (400/2000/10000 ms), tray spinner 125 ms, pause auto-resume, vault auto-lock
-  (+ the T−5 min warning), GLib pump 50 ms, quota 5 min, prune hourly.
+  (+ the T−5 min warning), GLib pump 50 ms (1 s when Qt runs GLib), pause hold 2 s, quota 5 min, prune hourly.
 
 ### 7.2 `DbWriter` — exactly one long-lived `QThread`
 
@@ -742,7 +743,11 @@ queries only, budgeted under 5 ms; WAL makes those safe against the concurrent w
 Consequence: the GUI never blocks on `fsync`, and a crash mid-batch can lose at most the last ≤100 ms of
 *observability* data — never a latch or an answered decision.
 
-### 7.3 `IOPool` — one `QThreadPool`, `maxThreadCount = 4`
+### 7.3 `IOPool` — two `QThreadPool`s of five threads
+
+One for what asks rclone or the local disk, one for what reads through the FUSE mount (`hydrate`, `mount`).
+A read from FUSE has no timeout and cannot be interrupted, so a mount that hangs keeps its threads; it must
+not keep those of anything else. The caps below are what bounds the load, not the number of threads.
 
 Blocking filesystem and through-FUSE work only. Every task carries a shared cancellation token and reports
 progress by `Signal`. **No task in the pool opens a SQLite write connection** — it emits records that
@@ -771,7 +776,7 @@ App.shutdown(user_quit: bool):
   0. IpcServer.stop(), if this process made one                 # headless commands never do
   1. SIGINT any running bisync via `systemctl --user stop` (KillSignal=SIGINT, TimeoutStopSec=150)
      and wait for "Graceful shutdown completed successfully."   # never SIGKILL — I13
-  2. cancel every IOPool token; QThreadPool.waitForDone(3000)
+  2. cancel every IOPool token; QThreadPool.waitForDone(3000)     # still stuck: end with os._exit()
   3. stop LogTailers (they checkpoint their offset)
   4. DbWriter.flush(); DbWriter.stop()
   5. if user_quit:  systemctl --user stop onedriveui-mount@<acc>   # "Quit OneDrive" parity
@@ -781,7 +786,7 @@ App.shutdown(user_quit: bool):
 ### 7.6 Banned patterns (enforced in review)
 
 - A `QThread` worker wrapping rclone (use `QProcess` on the GUI thread).
-- Any synchronous HTTP on the GUI thread.
+- Any synchronous HTTP on the GUI thread, and any call on the mount that `platform/bounded.py` does not bound.
 - `QSystemTrayIcon.showMessage()` for notifications — it silently loses every action button.
 - `QWidgetAction` in the tray menu — exported to the shell's DBusMenu as an empty label **[V]**.
 - A `QGraphicsEffect` left on a continuously animating widget (forces an offscreen raster per repaint).

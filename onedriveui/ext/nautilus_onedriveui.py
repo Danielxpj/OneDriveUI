@@ -289,9 +289,9 @@ class Link:
             self.close()
             return True                 # `close` already removed this watch
         self._in += chunk
-        while b"\n" in self._in:
-            line, _, rest = bytes(self._in).partition(b"\n")
-            self._in[:] = rest
+        *lines, rest = bytes(self._in).split(b"\n")
+        self._in[:] = rest
+        for line in lines:
             try:
                 self._frame(json.loads(line))
             except Exception:  # noqa: BLE001 - one bad frame, not the connection
@@ -333,11 +333,19 @@ MARK_SOFTWARE = b"OneDriveUI"
 
 _roots: dict[str, str] = {}
 _roots_stamp: tuple | None = None
+_roots_seen = 0.0
 
 
 def _cache_roots() -> dict[str, str]:
-    """``{sync root: vfsMeta directory}``, read again only when it changed."""
-    global _roots, _roots_stamp
+    """``{sync root: vfsMeta directory}``, read again only when it changed.
+
+    Looked at once a second: it is needed several times for every file drawn.
+    """
+    global _roots, _roots_seen, _roots_stamp
+    now = time.monotonic()
+    if _roots_seen and now - _roots_seen < 1.0:
+        return _roots
+    _roots_seen = now
     try:
         info = os.stat(CACHE_ROOTS_PATH)
         stamp = (info.st_mtime_ns, info.st_ino)
@@ -509,6 +517,15 @@ def _merged(engine: str, disk: str | None) -> str:
     if engine == "pinned" and disk != "local":
         return disk
     return engine
+
+
+def _within(path: str, tops: set[str]) -> bool:
+    """Whether a path is one of `tops` or inside one, however many there are."""
+    while path and path != "/":
+        if path in tops:
+            return True
+        path = path.rpartition("/")[0]
+    return False
 
 
 class Item:
@@ -749,13 +766,16 @@ class OneDriveUIProvider(GObject.GObject,
 
     def _ask_stale(self) -> None:
         stale, self._stale = self._stale, set()
-        self._forget_closed()
         everything = "/" in stale
-        found = [path for path in self._items
-                 if everything or any(path == top or path.startswith(top + "/")
-                                      for top in stale)]
-        for path in found:
-            self._items[path].tries = 0
+        found = []
+        for path, item in list(self._items.items()):
+            if not everything and not _within(path, stale):
+                continue
+            if Nautilus.FileInfo.lookup_for_uri(item.uri) is None:
+                del self._items[path]           # Nautilus let go of it
+                continue
+            item.tries = 0
+            found.append(path)
         self._ask(found)
 
     # ═════════════════════════════════════════════════════════════════════════

@@ -2,11 +2,11 @@
 
 Two things dominate: the argv must be byte-for-byte the one ARCHITECTURE §5.3
 specifies (a single changed backend flag orphans the whole VFS cache), and
-liveness must be the *conjunction* of a `/proc` line and a working `statvfs`.
+liveness must be the *conjunction* of a `/proc` line and a root that answers.
 
 The stale-mount test deliberately uses `/` — a real mountpoint, so
 `os.path.ismount()` genuinely returns `True` — with a synthetic
-`/proc/self/mounts` calling it `fuse.rclone` and a `statvfs` that raises
+`/proc/self/mounts` calling it `fuse.rclone` and a `stat` that raises
 `ENOTCONN`. That is exactly the state a `kill -9` on an rclone mount leaves
 behind, and it proves `is_live()` and `os.path.ismount()` disagree about it.
 """
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import errno
 import os
+import time
+import threading
 import subprocess
 from pathlib import Path
 
@@ -366,8 +368,7 @@ class TestIsLive:
     def test_an_unmounted_path_is_down(self, fake_mounts, tmp_path):
         assert is_live(tmp_path / "OneDrive") is MountHealth.DOWN
 
-    def test_a_mounted_path_with_a_working_statvfs_is_up(self, fake_mounts,
-                                                         tmp_path):
+    def test_a_mounted_path_that_answers_is_up(self, fake_mounts, tmp_path):
         mount = tmp_path / "OneDrive"
         mount.mkdir()
         fake_mounts(mount)
@@ -379,14 +380,11 @@ class TestIsLive:
         `os.path.ismount()` keeps returning True, and every access is ENOTCONN.
         `/` is used because it is a genuine mountpoint, so `ismount` is real."""
         fake_mounts("/")
-        real_statvfs = os.statvfs
 
-        def statvfs(path):
-            if os.path.realpath(str(path)) == "/":
-                raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
-            return real_statvfs(path)
+        def touch(path):
+            raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
 
-        monkeypatch.setattr(os, "statvfs", statvfs)
+        monkeypatch.setattr(mountd_mod, "_touch", touch)
         assert os.path.ismount("/") is True
         assert is_live("/") is MountHealth.STALE
 
@@ -398,10 +396,10 @@ class TestIsLive:
         mount.mkdir()
         fake_mounts(mount)
 
-        def statvfs(path):
+        def touch(path):
             raise OSError(code, os.strerror(code))
 
-        monkeypatch.setattr(os, "statvfs", statvfs)
+        monkeypatch.setattr(mountd_mod, "_touch", touch)
         assert is_live(mount) is MountHealth.STALE
 
     def test_a_vanished_mountpoint_is_down(self, fake_mounts, tmp_path,
@@ -410,11 +408,39 @@ class TestIsLive:
         mount.mkdir()
         fake_mounts(mount)
 
-        def statvfs(path):
+        def touch(path):
             raise OSError(errno.ENOENT, "No such file or directory")
 
-        monkeypatch.setattr(os, "statvfs", statvfs)
+        monkeypatch.setattr(mountd_mod, "_touch", touch)
         assert is_live(mount) is MountHealth.DOWN
+
+    def test_the_drive_usage_is_never_asked_for(self, fake_mounts, tmp_path,
+                                                monkeypatch):
+        """rclone answers `statvfs` by asking OneDrive, with the caller waiting:
+        that froze the client every hour, for 38 seconds once."""
+        mount = tmp_path / "OneDrive"
+        mount.mkdir()
+        fake_mounts(mount)
+        monkeypatch.setattr(os, "statvfs", lambda p: pytest.fail("statvfs"))
+        assert is_live(mount) is MountHealth.UP
+
+    def test_a_mount_that_says_nothing_is_not_waited_for(self, fake_mounts, tmp_path,
+                                                         monkeypatch):
+        """And it is not STALE: that would detach it with its uploads."""
+        mount = tmp_path / "OneDrive"
+        mount.mkdir()
+        fake_mounts(mount)
+        release, calls = threading.Event(), []
+        monkeypatch.setattr(mountd_mod, "_touch",
+                            lambda p: (calls.append(p), release.wait(10)))
+        try:
+            started = time.monotonic()
+            for _ in range(20):
+                assert is_live(mount) is MountHealth.UP
+            assert time.monotonic() - started < 4 * mountd_mod.LIVE_TIMEOUT_S
+            assert len(calls) == 1
+        finally:
+            release.set()
 
     def test_a_non_rclone_fuse_mount_is_not_ours(self, tmp_path, monkeypatch):
         proc = tmp_path / "mounts"
@@ -593,7 +619,7 @@ class TestEnsureMounted:
         mountpoint.mkdir(parents=True)
         fake_mounts(mountpoint)
         cleared: list = []
-        monkeypatch.setattr(os, "statvfs", lambda p: (_ for _ in ()).throw(
+        monkeypatch.setattr(mountd_mod, "_touch", lambda p: (_ for _ in ()).throw(
             OSError(errno.ENOTCONN, "Transport endpoint is not connected")))
         monkeypatch.setattr(mountd_mod, "fusermount_unmount",
                             lambda p, **kw: cleared.append(str(p)) or True)
@@ -777,7 +803,7 @@ class TestRestart:
         mountpoint = paths.mount_point(account.sync_root)
         mountpoint.mkdir(parents=True)
         fake_mounts(mountpoint)
-        monkeypatch.setattr(os, "statvfs", lambda p: (_ for _ in ()).throw(
+        monkeypatch.setattr(mountd_mod, "_touch", lambda p: (_ for _ in ()).throw(
             OSError(errno.ENOTCONN, "Transport endpoint is not connected")))
         self._with_uploads(controller, monkeypatch, 5)
         controller.restart(account, "mount is stale")

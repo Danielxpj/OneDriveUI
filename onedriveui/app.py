@@ -274,7 +274,7 @@ class Application:
             log.warning("could not install the application log", exc_info=True)
 
     def _start_pump(self) -> None:
-        """The 50 ms ``QTimer`` that drives ``GLib.MainContext.iteration()``.
+        """The timer that drives ``GLib.MainContext.iteration()`` if Qt does not.
 
         **Load-bearing, not an optimisation.** PySide6's ``QDBusArgument``
         cannot marshal the ``uint32`` that
@@ -379,14 +379,22 @@ class Application:
             BUS.state_changed.connect(
                 lambda _old, new, facts, e=engine: self._on_state_paused(
                     new, facts, e))
-            for problem in engine.bring_up():
-                log.warning("%s did not come up — %s", account.id, problem)
-            if engine.mount_problem is not None:
-                # Its Reconnect button is the only thing that tries again.
-                engine.supervisor.report_mount_problem(
-                    getattr(engine.mount_problem, "invariant", ""),
-                    str(engine.mount_problem))
-            engine.supervisor.start()
+            if self.headless:
+                self._came_up(engine, engine.bring_up())
+            else:
+                engine.bring_up_in_background(
+                    lambda problems, e=engine: self._came_up(e, problems))
+
+    def _came_up(self, engine: Engine, problems: list[str]) -> None:
+        """Start ticking, now that everything is up or is known not to be."""
+        for problem in problems:
+            log.warning("%s did not come up — %s", engine.account.id, problem)
+        if engine.mount_problem is not None:
+            # Its Reconnect button is the only thing that tries again.
+            engine.supervisor.report_mount_problem(
+                getattr(engine.mount_problem, "invariant", ""),
+                str(engine.mount_problem))
+        engine.supervisor.start()
 
     def _run_wizard(self) -> None:
         """Show first-run setup, and start for real once it finishes.
@@ -611,6 +619,10 @@ class Application:
         window.raise_()
         return window
 
+    #: `quit()` left a worker behind that is waiting for a mount which does not
+    #: answer. Qt would wait for it too, so leave with ``os._exit()``.
+    stuck: bool = False
+
     def exec(self) -> int:
         """Run the event loop until something calls :meth:`quit`."""
         self._install_signals()
@@ -660,7 +672,7 @@ class Application:
         try:
             from onedriveui.platform import iopool
 
-            iopool.instance().shutdown()
+            self.stuck = not iopool.instance().shutdown()
         except Exception:  # noqa: BLE001
             log.debug("could not stop the IO pool", exc_info=True)
 

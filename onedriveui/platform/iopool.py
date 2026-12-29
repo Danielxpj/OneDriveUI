@@ -1,4 +1,4 @@
-"""`IOPool` — the four worker threads every blocking call in this codebase names.
+"""`IOPool` — the worker threads every blocking call in this codebase names.
 
 Ten modules document a function as "Blocking: ``IOPool`` only (ARCHITECTURE
 §7.6)". `ARCHITECTURE.md` §7.3 specifies the pool that sentence refers to: one
@@ -17,7 +17,7 @@ call (§7.6 bans those off the GUI thread), and any SQLite write — a task emit
 records and `DbWriter` persists them, which is the whole reason `DbWriter`
 owns a thread of its own.
 
-Two design points are load-bearing.
+Three design points are load-bearing.
 
 **Results come back on the GUI thread.** `_Signals` is parented to the pool,
 which lives on the GUI thread, so its affinity is the GUI thread and a `Signal`
@@ -34,12 +34,19 @@ worker on a semaphore. With four threads and, say, five queued single-slot
 `cache_scan` tasks, gating inside `run()` would park four threads on a lock and
 deadlock the pool against itself. Instead the queue lives here and `_pump()`
 starts only what fits.
+
+**What goes through the mount has its own threads.** A read from FUSE cannot be
+interrupted and has no timeout, so a mount that stops answering keeps every thread
+that asked it something. With one set of threads, three stuck downloads and a stuck
+listing were the whole pool: quota, retries and cache scans, none of which need the
+mount, waited behind them for good. See :data:`MOUNT_KINDS`.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import defaultdict, deque
 from typing import Any, Callable, Final, Mapping
 
@@ -52,16 +59,20 @@ __all__ = [
     "instance", "reset_singleton",
 ]
 
-#: `ARCHITECTURE.md` §7.3. Four, not "however many cores": the work here is
-#: blocking I/O against one FUSE mount and one loopback daemon, and more
-#: concurrency against a single mount buys queueing, not throughput.
-MAX_THREADS: Final[int] = 4
+#: `ARCHITECTURE.md` §7.3. A handful, not "however many cores": the work here is
+#: waiting for one loopback daemon and one disk. One more than the kinds that can
+#: last (`rc` twice, `cache_scan`, `evict`), so `health` never waits for them.
+MAX_THREADS: Final[int] = 5
+
+#: The kinds that read through the FUSE mount, and the threads they have to
+#: themselves: three downloads, and two for looking at folders meanwhile.
+MOUNT_KINDS: Final[frozenset[str]] = frozenset({"hydrate", "mount"})
+MOUNT_THREADS: Final[int] = 5
 
 #: Per-kind concurrency, from the §7.3 table. A kind absent from this map is
 #: capped at :data:`MAX_THREADS`, which is the pool's own limit anyway.
 #:
-#: `hydrate` is 3 rather than 4 so a hydration storm can never occupy every
-#: thread and starve the scan that tells the UI what is cached. The single-slot
+#: `hydrate` is 3 because more parallel streams make OneDrive throttle. The single-slot
 #: kinds are single because they are already sequential internally — two
 #: concurrent cache scans would produce two conflicting `cache_index` rewrites.
 KIND_LIMITS: Final[Mapping[str, int]] = {
@@ -76,6 +87,10 @@ KIND_LIMITS: Final[Mapping[str, int]] = {
     #: at 2 because these are loopback round trips that spend their time
     #: waiting, and because a stalled daemon must not consume the whole pool.
     "rc": 2,
+    #: Whether the daemons answer. Asked every two seconds, one at a time.
+    "health": 1,
+    #: Listing or looking at files through the mount.
+    "mount": 2,
 }
 
 
@@ -184,9 +199,13 @@ class _Task(QRunnable):
         if signals is not None:
             signals.deleteLater()
 
-    def signals_are(self, signals: _Signals) -> bool:
-        """Is this the task that owns `signals`? Used to release the reference."""
-        return self._signals is signals
+    @property
+    def signals(self) -> _Signals:
+        return self._signals
+
+    @property
+    def token(self) -> CancelToken:
+        return self._token
 
     def run(self) -> None:
         """Run the callable and report, then always retire.
@@ -239,10 +258,10 @@ class _Task(QRunnable):
 
 
 class IOPool(QObject):
-    """The four blocking-work threads, with per-kind admission control.
+    """The blocking-work threads, with per-kind admission control.
 
     Args:
-        max_threads: Pool size. Defaults to :data:`MAX_THREADS`.
+        max_threads: Pool size, not counting the :data:`MOUNT_THREADS`.
         parent: Qt parent.
 
     Attributes:
@@ -257,17 +276,15 @@ class IOPool(QObject):
         super().__init__(parent)
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(max(1, int(max_threads)))
+        self._mount_pool = QThreadPool(self)
+        self._mount_pool.setMaxThreadCount(MOUNT_THREADS)
         #: Kind -> tasks waiting for a slot of that kind.
         self._queued: dict[str, deque[_Task]] = defaultdict(deque)
         #: Kind -> how many are running right now.
         self._running: dict[str, int] = defaultdict(int)
-        #: Tokens with work still outstanding, so `cancel_all()` can reach them.
-        #: A set, and pruned as tasks retire: an append-only list meant an O(n)
-        #: scan on every submission and a `threading.Event` kept for the life of
-        #: the process for every task ever run.
-        self._tokens: set[CancelToken] = set()
-        #: Tasks handed to the pool and not yet retired. See `_pump`.
-        self._live: set[_Task] = set()
+        #: Tasks handed to the pool and not yet retired, by their reply channel.
+        #: See `_pump`. Also how `cancel_all()` finds the tokens in use.
+        self._live: dict[_Signals, _Task] = {}
 
     # ── submission ──────────────────────────────────────────────────────────
 
@@ -299,7 +316,6 @@ class IOPool(QObject):
             The token governing this task.
         """
         token = token if token is not None else CancelToken()
-        self._tokens.add(token)
 
         # Parented to the pool, which lives on the GUI thread: that is what
         # gives the signals GUI-thread affinity *and* keeps the C++ object alive
@@ -341,24 +357,19 @@ class IOPool(QObject):
                 # worker is still inside `run()`. The symptom is
                 # "RuntimeError: Signal source has been deleted" raised from the
                 # worker thread, and the task's result is lost with it.
-                self._live.add(task)
-                self._pool.start(task)
+                self._live[task.signals] = task
+                pool = self._mount_pool if kind in MOUNT_KINDS else self._pool
+                pool.start(task)
 
     def _on_retired(self, kind: str, signals: _Signals | None = None) -> None:
         self._running[kind] = max(0, self._running[kind] - 1)
         if signals is not None:
-            for task in list(self._live):
-                if task.signals_are(signals):
-                    self._live.discard(task)
-                    break
+            self._live.pop(signals, None)
             # The reply channel has done its job. `deleteLater` rather than a
             # plain drop: we are inside its own signal's delivery.
             signals.deleteLater()
         self._pump()
         if self.idle_now:
-            # Nothing outstanding: no token can still be governing work, so the
-            # whole set goes rather than growing for the life of the process.
-            self._tokens.clear()
             self.idle.emit()
 
     # ── state ───────────────────────────────────────────────────────────────
@@ -380,7 +391,7 @@ class IOPool(QObject):
 
     @property
     def max_threads(self) -> int:
-        """The pool size."""
+        """The pool size, not counting the threads kept for the mount."""
         return self._pool.maxThreadCount()
 
     # ── shutdown ────────────────────────────────────────────────────────────
@@ -398,34 +409,38 @@ class IOPool(QObject):
         runs to completion regardless; :meth:`wait_for_done` is what bounds
         that, not this.
         """
-        for token in self._tokens:
-            token.cancel()
+        for task in self._live.values():
+            task.token.cancel()
         dropped = 0
         for waiting in self._queued.values():
             while waiting:
                 task = waiting.popleft()
+                task.token.cancel()
                 # Release the reply channel too. Dropping the task alone left
                 # its `_Signals` parented to this pool — alive, connected, and
                 # never delivered — for the life of the process.
                 task.release()
                 dropped += 1
         self._queued.clear()
-        self._tokens.clear()
         if dropped:
             log.debug("IOPool dropped %d queued task(s) on cancel", dropped)
 
     def wait_for_done(self, msec: int = 3000) -> bool:
         """Block until every running task has left, or the timeout expires.
 
+        A task stuck in the mount never leaves. Qt then waits for it for ever when
+        the pool is destroyed, so the process has to be left with ``os._exit()``.
+
         Args:
             msec: Milliseconds to wait. §7.5 uses 3000.
 
         Returns:
-            True if the pool drained, False on timeout — in which case the
-            caller is shutting down anyway and the remaining tasks are daemon
-            work that dies with the process.
+            True if the pool drained, False on timeout.
         """
-        return self._pool.waitForDone(int(msec))
+        deadline = time.monotonic() + msec / 1000.0
+        drained = self._pool.waitForDone(int(msec))
+        left = max(0, int((deadline - time.monotonic()) * 1000))
+        return self._mount_pool.waitForDone(left) and drained
 
     def shutdown(self, msec: int = 3000) -> bool:
         """Cancel everything, then wait. The whole of §7.5 step 2."""
@@ -460,9 +475,8 @@ _POOL: IOPool | None = None
 def instance() -> IOPool:
     """The one pool, created on first use.
 
-    A singleton because §7.3 says *one* `QThreadPool` with four threads: two
-    pools would be eight threads against one FUSE mount, which is the queueing
-    the cap exists to prevent.
+    A singleton because the caps are per pool: two would be twice the streams
+    against one OneDrive account.
     """
     global _POOL
     if _POOL is None:

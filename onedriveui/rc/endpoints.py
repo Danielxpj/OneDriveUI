@@ -27,6 +27,7 @@ import json
 import logging
 import secrets
 import socket
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -239,6 +240,11 @@ def _read_document() -> dict[str, Any]:
     }
 
 
+#: The daemons are checked on a worker and the mounts are started on the GUI
+#: thread. Both read this file, change their own part and write all of it.
+_DOCUMENT_LOCK = threading.Lock()
+
+
 def _write_document(doc: dict[str, Any]) -> Path:
     """Persist the document at ``0600`` inside the ``0700`` runtime directory."""
     path = paths.endpoints_file()
@@ -292,12 +298,13 @@ def save_endpoint(ep: RcEndpoint) -> Path:
         raise ValueError(f"RcEndpoint.kind must be 'rcd' or 'mount', not {ep.kind!r}")
     if ep.kind == _KIND_MOUNT and not ep.account_id:
         raise ValueError("a mount endpoint needs an account_id to be addressable")
-    doc = _read_document()
-    if ep.kind == _KIND_RCD:
-        doc[_KIND_RCD] = _endpoint_to_dict(ep)
-    else:
-        doc[_KIND_MOUNT][ep.account_id] = _endpoint_to_dict(ep)
-    return _write_document(doc)
+    with _DOCUMENT_LOCK:
+        doc = _read_document()
+        if ep.kind == _KIND_RCD:
+            doc[_KIND_RCD] = _endpoint_to_dict(ep)
+        else:
+            doc[_KIND_MOUNT][ep.account_id] = _endpoint_to_dict(ep)
+        return _write_document(doc)
 
 
 def forget_endpoint(kind: str, account_id: str = "") -> Path:
@@ -311,12 +318,13 @@ def forget_endpoint(kind: str, account_id: str = "") -> Path:
         The path written. Forgetting an endpoint that was never recorded is a
         no-op that still rewrites the file, so the caller need not check first.
     """
-    doc = _read_document()
-    if kind == _KIND_RCD:
-        doc[_KIND_RCD] = None
-    else:
-        doc[_KIND_MOUNT].pop(account_id, None)
-    return _write_document(doc)
+    with _DOCUMENT_LOCK:
+        doc = _read_document()
+        if kind == _KIND_RCD:
+            doc[_KIND_RCD] = None
+        else:
+            doc[_KIND_MOUNT].pop(account_id, None)
+        return _write_document(doc)
 
 
 def clear_endpoints() -> Path:

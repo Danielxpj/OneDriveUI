@@ -41,8 +41,9 @@ def _no_platform_leaks():
 
 
 @pytest.fixture
-def pump(qapp):
-    """An installed, running pump, torn down afterwards."""
+def pump(qapp, monkeypatch):
+    """An installed pump that has to pump, torn down afterwards."""
+    monkeypatch.setattr(glibpump, "qt_runs_glib", lambda: False)
     glibpump.shutdown()
     instance = glibpump.install()
     try:
@@ -202,6 +203,29 @@ class TestSingleton:
         fired: list[int] = []
         GLib.idle_add(lambda: (fired.append(1), False)[1])
         assert glibpump.iterate() >= 1
+        assert fired == [1]
+
+
+class TestUnderQtsOwnGlibLoop:
+    """Waking up 20 times a second to find nothing kept an idle client busy."""
+
+    @pytest.fixture
+    def native(self, qapp):
+        if not glibpump.qt_runs_glib():
+            pytest.skip("this Qt does not run GLib's loop")
+        glibpump.shutdown()
+        yield glibpump.install()
+
+    def test_it_only_keeps_watch(self, native):
+        assert native.native
+        assert native.period_ms == glibpump.HEARTBEAT_MS
+        _spin(300)
+        assert native.ticks == native.iterations == 0
+
+    def test_callbacks_arrive_all_the_same(self, native):
+        fired: list[int] = []
+        GLib.timeout_add(10, lambda: (fired.append(1), False)[1])
+        _spin(150)
         assert fired == [1]
 
 

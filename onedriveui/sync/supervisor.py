@@ -34,6 +34,7 @@ callables that the application runs on an ``IOPool`` worker.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import sqlite3
 import time
@@ -41,7 +42,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from onedriveui.bus import BUS
 from onedriveui.constants import (
@@ -102,6 +103,11 @@ MOUNT_HEALTHY_CLEAR_S: Final = 60.0
 PRUNE_INTERVAL_S: Final = 3600
 
 
+#: How often new uploads are held back during a pause. Under the 5 s of
+#: ``--vfs-write-back``: a tick comes only every 10 s then, so a file saved right
+#: after one was uploaded before the next.
+HOLD_EVERY_MS: Final = 2000
+
 #: Which pause each paused state represents. The automatic ones are derived
 #: from the environment every tick and are never recorded in `PauseManager`, so
 #: this is how the enforcement learns what is actually in force.
@@ -145,6 +151,11 @@ class Supervisor(QObject):
             ``cache_scan``, ``verify``, ``token_keepalive``, ``prune``,
             ``quota`` and ``stats_reset``. Each runs on an ``IOPool`` worker; a
             missing one is a logged no-op.
+        run: ``(work, done)``: ``work``, which asks rclone, on a worker; then
+            ``done`` with its result on this thread, ``None`` if it failed.
+            Without it everything runs inline, as ``--state`` and tests want.
+        look: The same for what reads through the mount.
+        ask: The same for the health checks of every tick.
         monotonic: The clock, injected so a test can move time without sleeping.
         parent: Qt parent.
 
@@ -190,6 +201,9 @@ class Supervisor(QObject):
         bisync: Any = None,
         writer: Any = None,
         jobs_runner: Mapping[str, Callable[[], Any]] | None = None,
+        run: Callable[[Callable[[], Any], Callable[[Any], None]], Any] | None = None,
+        look: Callable[[Callable[[], Any], Callable[[Any], None]], Any] | None = None,
+        ask: Callable[[Callable[[], Any], Callable[[Any], None]], Any] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         parent: QObject | None = None,
     ) -> None:
@@ -216,7 +230,15 @@ class Supervisor(QObject):
             account, rcd=rcd, mountd=mountd, stats=stats, pause=pause,
             quota=quota, power=power, vfs_stats=vfs_stats,
             bisync_state=bisync_state, pin_jobs=pin_jobs,
-            monotonic=monotonic, parent=self)
+            run=ask, monotonic=monotonic, parent=self)
+        self._run = run
+        self._look = look
+        #: The upload queue is being held or released, and what to do to it next.
+        self._queue_busy = False
+        self._queue_next: Callable[[], Any] | None = None
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setInterval(HOLD_EVERY_MS)
+        self._hold_timer.timeout.connect(self._enforce_pause)
         self._debouncer = Debouncer()
         self._state = SyncState.INITIALIZING
         self._snapshot = SyncSnapshot(state=self._state, facts=self._collector.last())
@@ -263,6 +285,7 @@ class Supervisor(QObject):
         if not self._running:
             return
         self._running = False
+        self._hold_timer.stop()
         self._collector.stop()
         for signal, slot in ((self._collector.collected, self._on_collected),
                              (BUS.mount_health, self._on_mount_health)):
@@ -333,6 +356,10 @@ class Supervisor(QObject):
 
         raw = reduce(facts)
         new = self._debouncer.apply(raw, self._monotonic())
+        if raw is not new and (raw in PAUSED_STATES or new in PAUSED_STATES):
+            # A pause slows the ticks to one in ten seconds as soon as it is seen,
+            # and takes several to be confirmed: the button seemed to do nothing.
+            self._collector.hurry()
         old, self._state = self._state, new
         self._snapshot = self._build_snapshot(new, facts)
 
@@ -353,6 +380,10 @@ class Supervisor(QObject):
         # and let everything saved afterwards straight through.
         if new in PAUSED_STATES:
             self._enforce_pause()
+            if self._running and self._run is not None and not self._hold_timer.isActive():
+                self._hold_timer.start()
+        else:
+            self._hold_timer.stop()
 
         self._run_due_jobs()
 
@@ -536,9 +567,48 @@ class Supervisor(QObject):
         endpoint = self._mountd.endpoint(self.account)
         if endpoint is None:
             return
-        deferred = self._pause.enforce(endpoint,
-                                       reason=_PAUSE_REASON.get(self._state))
-        log.info("deferred %s queued uploads for %s", deferred, self.account.id)
+        reason = _PAUSE_REASON.get(self._state)
+
+        def held(count: int | None) -> None:
+            if count:
+                log.info("deferred %d queued uploads for %s", count, self.account.id)
+
+        self._on_queue(lambda: self._pause.enforce(endpoint, reason=reason), held)
+
+    def _on_queue(self, work: Callable[[], Any],
+                  done: Callable[[Any], None]) -> None:
+        """Do something to the upload queue, one thing at a time.
+
+        Each item is one request, so holding a long queue takes a while. Letting a
+        release overlap with it would hold again what was just released. Only the
+        last thing asked for matters, so nothing else waits.
+        """
+        def finished(result: Any) -> None:
+            self._queue_busy = False
+            done(result)
+            following, self._queue_next = self._queue_next, None
+            if following is not None:
+                following()
+
+        if self._queue_busy:
+            self._queue_next = lambda: self._on_queue(work, done)
+            return
+        self._queue_busy = True
+        self._off_thread(self._run, work, finished)
+
+    @staticmethod
+    def _off_thread(run: Any, work: Callable[[], Any],
+                    done: Callable[[Any], None]) -> None:
+        """``done(work())``, with ``work`` on a worker when there is one."""
+        if run is not None:
+            run(work, done)
+            return
+        try:
+            result = work()
+        except Exception:  # noqa: BLE001 - what the pool does with it
+            log.warning("a background task failed", exc_info=True)
+            result = None
+        done(result)
 
     def _effect_pause_release(self, facts: Facts) -> None:
         """Flush the deferred queue on resume.
@@ -555,9 +625,10 @@ class Supervisor(QObject):
             return
         endpoint = (self._mountd.endpoint(self.account)
                     if self._mountd is not None else None)
-        released = resume(endpoint)
-        log.info("released %s deferred upload(s) for %s", released,
-                 self.account.id)
+        self._on_queue(
+            lambda: resume(endpoint),
+            lambda released: log.info("released %s deferred upload(s) for %s",
+                                      released, self.account.id))
 
     # ── jobs and stats ──────────────────────────────────────────────────────
     def _effect_jobs_suspend(self, facts: Facts) -> None:
@@ -845,15 +916,13 @@ class Supervisor(QObject):
         # this device" on a folder means its contents; pinning the directory
         # entry alone downloads nothing, which looks exactly like the feature
         # not working. The caller can still ask for a shallow pin explicitly.
-        if not recursive:
-            from pathlib import Path as _Path
-
-            try:
-                recursive = (_Path(self.account.sync_root).expanduser()
-                             / rel_path).is_dir()
-            except OSError:
-                recursive = False
-        self._pinner.pin(rel_path, recursive=recursive)
+        if recursive:
+            self._pinner.pin(rel_path, recursive=True)
+            return
+        target = Path(self.account.sync_root).expanduser() / rel_path
+        self._off_thread(
+            self._look, lambda: os.path.isdir(target),
+            lambda folder: self._pinner.pin(rel_path, recursive=bool(folder)))
 
     def _do_unpin(self, *, rel_path: str | None = None,
                   recursive: bool = False, **kw: Any) -> None:
@@ -900,7 +969,9 @@ class Supervisor(QObject):
         return self.restart_mount(reason)
 
     def _do_reclaim_cache(self, **kw: Any) -> None:
-        self.reclaim_orphaned_cache()
+        self._off_thread(
+            self._run, self.reclaim_orphaned_cache,
+            lambda freed: log.info("reclaimed %s bytes of orphaned cache", freed))
 
     def _do_open_web(self, *, url: str = "", **kw: Any) -> None:
         self._open_url(url or WEB_GET_MORE_STORAGE)
@@ -916,15 +987,21 @@ class Supervisor(QObject):
         ask for the sync root, which is a directory, so the common case is
         open.
         """
-        from pathlib import Path
-
         from onedriveui.platform import desktop
 
         target = path or self.account.sync_root
-        if Path(target).expanduser().is_dir():
-            desktop.open_path(target)
+
+        def show(is_folder: bool | None) -> None:
+            if is_folder:
+                desktop.open_path(target)
+            else:
+                desktop.show_in_folder(target)
+
+        if target == self.account.sync_root:
+            show(True)                  # known, whatever the mount says
             return
-        desktop.show_in_folder(target)
+        self._off_thread(self._look,
+                         lambda: os.path.isdir(os.path.expanduser(target)), show)
 
     def _do_open_file(self, *, path: str = "", **kw: Any) -> None:
         """Open a file with the user's default application.
@@ -987,6 +1064,7 @@ class Supervisor(QObject):
             return
         self._pause.pause(reason, hours)
         BUS.pause_changed.emit(reason, self._pause.until())
+        self._collector.look_now()
 
     def request_resume(self) -> None:
         """Resume, and drain the deferred queue."""
@@ -994,6 +1072,7 @@ class Supervisor(QObject):
             return
         self._pause.resume()
         BUS.pause_changed.emit(PauseReason.NONE, None)
+        self._collector.look_now()
 
     def request_resync(self, *, decision_id: int) -> None:
         """Run a bisync ``--resync``. Requires an answered decision — invariant I15.
@@ -1105,13 +1184,16 @@ class Supervisor(QObject):
 
         Returns:
             Whether the restart was accepted. It happens later, on the ladder.
+
+        With a worker nothing is asked here: the controller reads the uploads there
+        right before restarting, and waits for them instead of refusing.
         """
         if self._mountd is None:
             log.warning("no mount controller wired; not restarting (%s)", reason)
             return False
 
-        health = self._mountd.health(self.account)
-        if health is not MountHealth.STALE:
+        waits = {"wait_for_uploads": True} if self._run is not None else {}
+        if not waits and self._mountd.health(self.account) is not MountHealth.STALE:
             pending = self._mountd.uploads_in_progress(self.account)
             if pending != 0:
                 # `-1` is "we could not ask", and that splits in two. If the
@@ -1149,7 +1231,7 @@ class Supervisor(QObject):
                             f"{MOUNT_RESTART_MAX_PER_HOUR} restarts in an hour")
             return False
 
-        return bool(self._mountd.restart(self.account, reason))
+        return bool(self._mountd.restart(self.account, reason, **waits))
 
     def reset_client(self, *, keep_files: bool = True) -> None:
         """Tear the client's own state down and start again.
@@ -1183,6 +1265,8 @@ class Supervisor(QObject):
         *new* cache tree under the new name, orphaning the old one. Tens of
         gigabytes can sit there indefinitely, belonging to nothing. Invariant I1
         stops us creating any more; this reclaims the ones already there.
+
+        Blocking, and for long: ``IOPool`` when there is a UI to freeze.
 
         Returns:
             Bytes reclaimed.
