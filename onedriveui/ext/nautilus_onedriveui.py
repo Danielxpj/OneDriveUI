@@ -15,19 +15,24 @@ emblem names, the action ids — is duplicated here as literals, and the tests
 assert those literals still equal the ones in the package. Duplication with an
 enforced equality is the only arrangement that survives the constraint.
 
-Three more things about Nautilus that shape the code:
+Four more things about Nautilus that shape the code:
 
-**``update_file_info`` is synchronous.** The asynchronous protocol needs a
-``Nautilus.OperationHandle``, which **cannot be constructed from Python**, so
-returning ``IN_PROGRESS`` and completing later is not available. This runs on
-Nautilus's UI thread, for every visible file, and it must answer immediately —
-so it answers from an in-memory dict and says ``unknown`` when it does not know
-yet, rather than blocking to find out.
+**Nothing here may wait.** Every hook runs on Nautilus's UI thread, and
+``update_file_info`` runs once per file of a folder, back to back. It used to
+ask the engine and wait up to 200 ms *for each one*, so whenever the engine was
+busy a folder of a hundred files froze the window for twenty seconds. Now a hook
+answers from memory and from rclone's sidecars, the engine is asked in batches
+from the main loop, and a file is redrawn only if its answer turned out different.
 
-**The module is imported twice per launch cycle.** Nautilus loads extension
-modules once to enumerate them and again to instantiate them, so anything with a
-side effect — opening the socket, starting a thread — is guarded, or the second
-import fights the first for the same file descriptor.
+**Threads do not run here.** Nautilus holds the interpreter lock between calls,
+so a background thread only advances while a hook is itself waiting. Hence GLib
+watches and timers, and not a worker. The one thread there is (see
+:func:`_mtime_of`) exists precisely to be waited for, with a limit.
+
+**The asynchronous protocol is unusable from Python.** ``update_file_info_full``
+does get called, but with an ``OperationHandle`` that is null or left over from
+another call, so a cancelled operation cannot be told from a live one; and it
+handles a folder one file at a time. ``invalidate_extension_info()`` does the job.
 
 **``get_background_items`` is called with an empty list.** Not with the folder,
 not with ``None``: an empty list, on some versions with the folder as a separate
@@ -81,10 +86,11 @@ CACHE_ROOTS_PATH = os.path.join(os.path.dirname(SOCKET_PATH), "cache-roots.json"
 #: `platform.ipc.PROTOCOL_VERSION`.
 PROTOCOL_VERSION = 1
 
-#: `constants.NAUTILUS_IPC_TIMEOUT_MS`, in seconds. Nautilus's UI thread is
-#: blocked for the duration, so this is a ceiling on how long the file manager
-#: can be made to stutter — not a target.
+#: `constants.NAUTILUS_IPC_TIMEOUT_MS`, in seconds: the most the mount may hold
+#: the window. The engine may not hold it at all.
 TIMEOUT_S = 0.2
+#: How long nobody waits for the mount after it failed to answer in time.
+STALL_S = 2.0
 
 #: `models.FileState` -> the bare emblem stem, matching `icons.EMBLEM_FOR_STATE`.
 #: Nautilus resolves `add_emblem("NAME")` as emblem-NAME -> NAME ->
@@ -127,6 +133,10 @@ MENU_ITEMS = (
     ("open_web", "View online"),
     ("stop_syncing_item", "Stop syncing this item"),
 )
+#: Takes the place of ``pin`` when everything selected is already kept.
+UNPIN_ITEM = ("unpin", "Don't keep on this device")
+#: What the menu says, greyed out, when nobody would carry an action out.
+NOT_RUNNING_LABEL = "OneDrive is not running"
 
 #: Directly in the context menu rather than in the submenu, where nobody found it.
 FREE_ITEM = ("free_up_space", "Free up space")
@@ -134,122 +144,173 @@ FREE_ITEM = ("free_up_space", "Free up space")
 #: its own state says nothing about what is inside.
 FREEABLE = ("local", "pinned", "partial")
 
-#: How long a state is believed. The engine has no way to call this process, so a
-#: file that was freed or downloaded would otherwise keep its old emblem for good.
+#: How old an answer may be before a redraw asks again. The old one is shown
+#: meanwhile.
 STATE_TTL_S = 5.0
 #: When to ask again about items an action was started on.
-REFRESH_AFTER_MS = (1500, 6000)
+REFRESH_AFTER_MS = (1500, 6000, 20000)
+
+#: Paths per request. `sync.filestate.LIVE_MAX`: up to this many the engine looks
+#: at the disk; beyond it, at an index that can be hours old.
+BATCH_MAX = 32
+#: How long to gather paths before asking. A folder arrives in one burst.
+GATHER_MS = 30
+#: The engine announces every change of state, and often several in a row.
+SETTLE_MS = 300
+#: Between two attempts to reach an engine that is not there.
+RECONNECT_S = 5
+#: States that end by themselves. They are asked about again until they do, or
+#: until `POLL_TRIES` answers in a row were the same.
+PASSING = ("unknown", "partial", "dirty", "syncing")
+POLL_S = 3
+POLL_TRIES = 20
+#: Remembered files, after which those Nautilus let go of are forgotten.
+ITEMS_MAX = 20000
 
 COLUMN_NAME = "OneDriveUI::status"
 COLUMN_ATTRIBUTE = "onedriveui_status"
 COLUMN_LABEL = "Status"
 
-#: Guards the double import. Module-level state is per-interpreter, and Nautilus
-#: imports this file twice per launch cycle — once to enumerate the providers and
-#: once to instantiate them. Without this the second import races the first for
-#: the same socket.
-_CLIENT_LOCK = threading.Lock()
-_CLIENT: "IpcClient | None" = None
 
+class Link:
+    """The connection to the engine: one, kept open, and never waited for.
 
-class IpcClient:
-    """A short-lived newline-delimited-JSON client for the engine's socket.
-
-    One connection per request rather than a persistent one, deliberately. A
-    persistent socket inside Nautilus would need a reconnect strategy, a
-    keepalive and a thread, and would hold a file descriptor open for the life
-    of a file manager that may run for weeks. A connect costs microseconds on a
-    unix socket, and if the engine is not running the connect fails immediately
-    — which is exactly the answer we want.
+    Reading and writing happen when GLib says the socket is ready. Keeping it open
+    is also what lets the engine say that something changed.
     """
 
-    #: Called with the paths named by an ``invalidate`` push. Set by the
-    #: provider, which owns the cache those paths live in.
-    on_invalidate = None
-
-    def __init__(self, path: str = SOCKET_PATH, timeout_s: float = TIMEOUT_S):
+    def __init__(self, on_open: Any, on_states: Any, on_invalidate: Any,
+                 path: str = SOCKET_PATH) -> None:
         self.path = path
-        self.timeout_s = timeout_s
+        #: A ``state`` request is waiting for its reply. One at a time, so a busy
+        #: engine never finds a queue of them.
+        self.busy = False
+        self._on_open = on_open
+        self._on_states = on_states
+        self._on_invalidate = on_invalidate
+        self._sock: socket.socket | None = None
+        self._in = bytearray()
+        self._out = bytearray()
+        self._watches: list[int] = []
+        self._writing = False
+        self._retry = 0
 
-    def request(self, payload: dict) -> dict | None:
-        """Send one frame and read one reply.
+    @property
+    def is_open(self) -> bool:
+        return self._sock is not None
 
-        Args:
-            payload: The request.
-
-        Returns:
-            The reply, or ``None`` when the engine is not running, is too slow,
-            or answered something unparseable. **Never raises**: this is called
-            on Nautilus's UI thread, where an exception is a traceback in the
-            file manager's log and a file with no emblem.
-        """
+    def open(self) -> bool:
+        """Connect if needed. Immediate either way: it is a local socket."""
+        if self._sock is not None:
+            return True
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(self.timeout_s)
-                sock.connect(self.path)
-                sock.sendall(json.dumps(payload).encode("utf-8") + b"\n")
-                return self._read_reply(sock)
-        except (OSError, ValueError):
-            return None
+            sock.connect(self.path)
+        except OSError:                 # not running, or too busy to accept
+            sock.close()
+            if not self._retry:
+                self._retry = GLib.timeout_add_seconds(RECONNECT_S, self._again)
+            return False
+        self._sock = sock
+        self._watches = [GLib.io_add_watch(
+            sock.fileno(), GLib.PRIORITY_DEFAULT_IDLE,
+            GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._readable)]
+        self._send({"op": "hello", "v": PROTOCOL_VERSION})
+        return self._sock is not None
 
-    def _read_reply(self, sock: socket.socket) -> dict | None:
-        """Read frames until one is not an unsolicited push.
+    def _again(self) -> bool:
+        self._retry = 0
+        self.open()
+        return False
 
-        The server pushes ``invalidate`` frames whenever badges go stale, and one
-        can arrive between our request and its reply. Treating it as the answer
-        would make every status lookup return nothing.
-        """
-        buffer = b""
-        while len(buffer) < 4 * 1024 * 1024:
-            try:
-                chunk = sock.recv(65536)
-            except OSError:
-                return None
-            if not chunk:
-                return None
-            buffer += chunk
-            while b"\n" in buffer:
-                line, _, buffer = buffer.partition(b"\n")
-                if not line.strip():
-                    continue
-                try:
-                    frame = json.loads(line.decode("utf-8"))
-                except ValueError:
-                    return None
-                if not isinstance(frame, dict):
-                    continue
-                if frame.get("op") == "invalidate":
-                    # Not noise to be skipped: this is the server telling us a
-                    # badge is stale. Dropping it meant a file that finished
-                    # uploading kept its syncing emblem until the folder was
-                    # reopened — the one thing `invalidate()` exists to prevent,
-                    # and the reason it had no caller.
-                    if self.on_invalidate is not None:
-                        targets = frame.get("paths")
-                        if isinstance(targets, list):
-                            try:
-                                self.on_invalidate(
-                                    [t for t in targets if isinstance(t, str)])
-                            except Exception:
-                                pass
-                    continue
-                return frame
-        return None
-
-    def states(self, paths: list[str]) -> dict[str, str]:
-        """``{absolute path: state}``. Missing paths answer ``"unknown"``."""
-        reply = self.request({"op": "state", "v": PROTOCOL_VERSION,
-                              "paths": paths})
-        if not reply or reply.get("op") != "state":
-            return {}
-        states = reply.get("states")
-        return states if isinstance(states, dict) else {}
+    def ask(self, paths: list[str]) -> None:
+        """Ask for states. The answer goes to ``on_states``."""
+        self.busy = True
+        self._send({"op": "state", "v": PROTOCOL_VERSION, "paths": paths})
 
     def do(self, action: str, paths: list[str]) -> bool:
-        """Ask the engine to perform an action. Fire and forget."""
-        reply = self.request({"op": "do", "v": PROTOCOL_VERSION,
-                              "action": action, "paths": paths})
-        return bool(reply and reply.get("op") == "ok")
+        """Hand an action over. ``False`` when there is nobody to take it."""
+        if not self.open():
+            return False
+        self._send({"op": "do", "v": PROTOCOL_VERSION,
+                    "action": action, "paths": paths})
+        return self.is_open
+
+    def close(self) -> None:
+        """Forget the connection, and try again in a while."""
+        for watch in self._watches:
+            GLib.source_remove(watch)
+        self._watches = []
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+        self._in.clear()
+        self._out.clear()
+        self.busy = self._writing = False
+        if not self._retry:
+            self._retry = GLib.timeout_add_seconds(RECONNECT_S, self._again)
+
+    def _send(self, frame: dict) -> None:
+        self._out += json.dumps(frame).encode("utf-8") + b"\n"
+        if not self._writing and not self._flush():
+            self._writing = True
+            self._watches.append(GLib.io_add_watch(
+                self._sock.fileno(), GLib.PRIORITY_DEFAULT_IDLE,
+                GLib.IO_OUT, self._writable))
+
+    def _flush(self) -> bool:
+        """Write what fits. ``False`` when some is left for later."""
+        try:
+            while self._out:
+                del self._out[:self._sock.send(self._out)]
+        except BlockingIOError:
+            return False
+        except OSError:
+            self.close()
+        return True
+
+    def _writable(self, *_args: Any) -> bool:
+        if not self._flush():
+            return True
+        if self._writing:               # not closed meanwhile
+            self._writing = False
+            self._watches.pop()
+        return False
+
+    def _readable(self, *_args: Any) -> bool:
+        try:
+            chunk = self._sock.recv(1 << 18)
+        except BlockingIOError:
+            return True
+        except OSError:
+            chunk = b""
+        if not chunk:
+            self.close()
+            return True                 # `close` already removed this watch
+        self._in += chunk
+        while b"\n" in self._in:
+            line, _, rest = bytes(self._in).partition(b"\n")
+            self._in[:] = rest
+            try:
+                self._frame(json.loads(line))
+            except Exception:  # noqa: BLE001 - one bad frame, not the connection
+                pass
+        return True
+
+    def _frame(self, frame: Any) -> None:
+        op = frame.get("op")
+        if op == "invalidate":
+            self._on_invalidate([p for p in frame.get("paths") or []
+                                 if isinstance(p, str)])
+        elif op == "hello":
+            self._on_open(str(frame.get("root") or ""))
+        elif op == "state":
+            self.busy = False
+            self._on_states(frame.get("states") or {})
+        elif op == "error":
+            self.busy = False
+            self._on_states({})
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -298,20 +359,67 @@ def _sidecar_for(path: str) -> str:
     return ""
 
 
-def _is_whole(sidecar: str) -> bool | None:
-    """Whether the whole file is on this disk. ``None``: cannot be told now."""
+def _on_disk(sidecar: str) -> str | None:
+    """What the sidecar says of a file, as a state. ``None``: cannot be told now.
+
+    The same rules as `rc.vfs_cache.classify`.
+    """
     try:
         with open(sidecar, "rb") as handle:
             meta = json.load(handle)
-        size, ranges = int(meta.get("Size") or 0), meta.get("Rs") or []
-        if meta.get("Dirty") or size == 0:
-            return True
-        return (len(ranges) == 1 and ranges[0]["Pos"] == 0
-                and ranges[0]["Size"] >= size)
-    except FileNotFoundError:
-        return False
+        if meta.get("Dirty"):
+            return "dirty"
+        size, ranges = int(meta["Size"]), meta.get("Rs") or []
+        if size == 0:
+            return "local"
+        if not ranges:
+            return "online_only"
+        if (len(ranges) == 1 and ranges[0]["Pos"] == 0
+                and ranges[0]["Size"] >= size):
+            return "local"
+        return "partial"
+    except (FileNotFoundError, NotADirectoryError):
+        return "online_only"
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None                     # rclone is rewriting it
+
+
+#: The last `stat` handed to a thread, and until when not to try another.
+_prober: threading.Thread | None = None
+_stalled_until = 0.0
+
+
+def _mtime_of(path: str) -> int | None:
+    """A file's mtime, or ``None`` if the mount does not answer in time.
+
+    The only question asked of the mount itself, and a mount can take as long as
+    the network does. After one timeout nobody waits again for a while, so a
+    stalled mount costs the window one short pause and not one per file.
+    """
+    global _prober, _stalled_until
+    if time.monotonic() < _stalled_until:
+        return None
+    if _prober is not None:
+        _prober.join(0.01)              # lets a finished one actually finish
+        if _prober.is_alive():
+            _stalled_until = time.monotonic() + STALL_S
+            return None
+    found: list[int] = []
+
+    def probe() -> None:
+        try:
+            found.append(int(os.stat(path).st_mtime))
+        except OSError:
+            found.append(-1)
+
+    _prober = threading.Thread(target=probe, daemon=True)
+    _prober.start()
+    _prober.join(TIMEOUT_S)
+    if not found:
+        _stalled_until = time.monotonic() + STALL_S
+        return None
+    _prober = None
+    return found[0]
 
 
 def _mark_png(uri: str, mtime: int) -> bytes:
@@ -329,18 +437,16 @@ def _mark_png(uri: str, mtime: int) -> bytes:
             + chunk(b"IEND", b""))
 
 
-def _keep_from_downloading(file: Any, path: str) -> None:
+def _keep_from_downloading(uri: str, path: str, state: str | None) -> bool:
     """Mark an online-only file, or take our mark off one that has arrived.
 
     Called before Nautilus gets to the file's thumbnail.
+
+    Returns:
+        ``False`` when the mount did not answer, so it has to be tried again.
     """
-    sidecar = _sidecar_for(path)
-    if not sidecar or file.is_directory():
-        return
-    whole = _is_whole(sidecar)
-    if whole is None:
-        return
-    uri = file.get_uri()
+    if state is None:
+        return True
     mark = os.path.join(
         FAIL_DIR, hashlib.md5(uri.encode(), usedforsecurity=False).hexdigest() + ".png")
     try:
@@ -348,28 +454,25 @@ def _keep_from_downloading(file: Any, path: str) -> None:
             found = handle.read(4096)
     except OSError:
         found = b""
-    if whole:
+    if state in ("local", "dirty"):
         if MARK_SOFTWARE in found:
             os.unlink(mark)
-        return
-    wanted = _mark_png(uri, int(os.stat(path).st_mtime))
+        return True
+    mtime = _mtime_of(path)
+    if mtime is None:
+        return False
+    if mtime < 0:
+        return True                     # it is gone
+    wanted = _mark_png(uri, mtime)
     if found == wanted:
-        return
+        return True
     os.makedirs(FAIL_DIR, mode=0o700, exist_ok=True)
     partial = f"{mark}.{os.getpid()}"
     with open(partial, "wb") as handle:
         handle.write(wanted)
     os.chmod(partial, 0o600)
     os.replace(partial, mark)
-
-
-def _client() -> IpcClient:
-    """The shared client, created once even across the double import."""
-    global _CLIENT
-    with _CLIENT_LOCK:
-        if _CLIENT is None:
-            _CLIENT = IpcClient()
-        return _CLIENT
+    return True
 
 
 def _path_of(file: Any) -> str:
@@ -393,6 +496,44 @@ def _emblem_for(file: Any, state: str) -> str:
     return EMBLEM_FOR_STATE.get(state, "")
 
 
+def _merged(engine: str, disk: str | None) -> str:
+    """One state out of what the engine said and what is on the disk.
+
+    The sidecar was read just now, so it decides what is on this device. Only the
+    engine knows what is kept, excluded, failing or on its way.
+    """
+    if disk is None:
+        return engine
+    if engine in ("unknown", "online_only", "local", "partial"):
+        return disk
+    if engine == "pinned" and disk != "local":
+        return disk
+    return engine
+
+
+class Item:
+    """What is known of one file that Nautilus has shown."""
+
+    __slots__ = ("uri", "sidecar", "engine", "shown", "asked", "marked",
+                 "marked_as", "tries")
+
+    def __init__(self, uri: str, sidecar: str) -> None:
+        self.uri = uri
+        #: Empty for a folder, whose state only the engine knows.
+        self.sidecar = sidecar
+        self.engine = "unknown"
+        #: The state it was last drawn with.
+        self.shown = ""
+        self.asked = 0.0
+        #: When its thumbnail was last seen to, and in which state it was.
+        self.marked = 0.0
+        self.marked_as: str | None = None
+        self.tries = 0
+
+    def on_disk(self) -> str | None:
+        return _on_disk(self.sidecar) if self.sidecar else None
+
+
 class OneDriveUIProvider(GObject.GObject,
                          Nautilus.InfoProvider,
                          Nautilus.ColumnProvider,
@@ -400,48 +541,73 @@ class OneDriveUIProvider(GObject.GObject,
     """Emblems, the Status column and the context submenu.
 
     One class implementing three interfaces, because Nautilus instantiates each
-    provider separately and three objects would mean three IPC clients and three
+    provider separately and three objects would mean three connections and three
     caches of the same data.
     """
 
     def __init__(self):
         GObject.GObject.__init__(self)
-        #: Absolute path -> state, filled by `update_file_info` and read by it.
-        #: The only reason a synchronous hook can be fast enough.
-        self._cache: dict[str, str] = {}
-        #: Absolute path -> when its state stops being believed.
-        self._expires: dict[str, float] = {}
-        # The client discards `invalidate` pushes unless someone is listening,
-        # and this provider owns the cache those pushes are about.
-        _client().on_invalidate = self.invalidate
+        #: Absolute path -> what is known of it.
+        self._items: dict[str, Item] = {}
+        self._items_max = ITEMS_MAX
+        #: Paths to ask about, the most recent last.
+        self._want: dict[str, None] = {}
+        #: Paths said to have changed, themselves or something inside.
+        self._stale: set[str] = set()
+        #: Files whose thumbnail could not be held back yet.
+        self._unmarked: dict[str, None] = {}
+        #: Files seen before knowing where OneDrive is.
+        self._unplaced: dict[str, None] = {}
+        #: The root the engine announced; `_cache_roots` appears after a scan.
+        self._root = ""
+        #: Name -> the timer that will call it.
+        self._timers: dict[str, int] = {}
+        # Connects on first use: Nautilus may create providers it never calls.
+        self._link = Link(self._opened, self._answered, self._changed)
+
+    def _later(self, name: str, delay_ms: int, call: Any) -> None:
+        """Run `call` once after a while, unless it is already going to."""
+        if name in self._timers:
+            return
+
+        def run() -> bool:
+            self._timers.pop(name, None)
+            call()
+            return False
+
+        self._timers[name] = GLib.timeout_add(delay_ms, run)
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # Which files are ours
+    # ═════════════════════════════════════════════════════════════════════════
+
+    def _root_of(self, path: str) -> str:
+        """The OneDrive folder a path is in, or ``""``.
+
+        Everything else on the machine is left alone: no question, no menu.
+        """
+        for root in (*_cache_roots(), self._root):
+            if root and (path == root or path.startswith(root + "/")):
+                return root
+        return ""
 
     # ═════════════════════════════════════════════════════════════════════════
     # InfoProvider
     # ═════════════════════════════════════════════════════════════════════════
 
     def update_file_info(self, file: Any) -> None:
-        """Attach an emblem and the Status value. **Synchronous, always.**
+        """Attach an emblem and the Status value, with what is known right now.
 
-        Called on Nautilus's UI thread for every visible file. The asynchronous
-        protocol needs a ``Nautilus.OperationHandle``, which cannot be
-        constructed from Python, so ``IN_PROGRESS`` is not an option and this
-        must answer now.
-
-        It therefore answers from an in-memory dict, and asks the engine only
-        for paths it has never seen — with a 200 ms ceiling, after which the
-        answer is ``unknown``. A file with no emblem for a moment is a cosmetic
-        problem; a file manager that stops scrolling is not.
+        Called for every file of a folder in one go. Whatever is missing is asked
+        for afterwards, and the file redrawn if the answer changes anything.
         """
         path = _path_of(file)
         if not path:
             return
-
         try:
-            _keep_from_downloading(file, path)
+            state = self._look(file, path)
         except Exception:  # noqa: BLE001 - Nautilus must never see a traceback
-            pass
-
-        state = self._state_of(path)
+            state = "unknown"
         emblem = _emblem_for(file, state)
         if emblem:
             # The BARE stem: Nautilus builds a GThemedIcon trying
@@ -450,33 +616,147 @@ class OneDriveUIProvider(GObject.GObject,
         file.add_string_attribute(COLUMN_ATTRIBUTE,
                                   LABEL_FOR_STATE.get(state, ""))
 
-    def _state_of(self, path: str) -> str:
-        state = self._cache.get(path)
-        if state is None or time.monotonic() >= self._expires.get(path, 0.0):
-            state = self._fetch(path)
-        return state
+    def _look(self, file: Any, path: str) -> str:
+        self._link.open()
+        if not self._root_of(path):
+            if not self._root and not _cache_roots() and len(self._unplaced) < ITEMS_MAX:
+                self._unplaced[file.get_uri()] = None
+            return "unknown"
 
-    def _fetch(self, path: str) -> str:
-        """One round trip, cached. ``"unknown"`` when the engine never answered."""
-        states = _client().states([path])
-        for key, value in states.items():
-            self._cache[key] = value
-            self._expires[key] = time.monotonic() + STATE_TTL_S
-        if not states:
-            # Busy or closed. Do not wait for it again on every redraw.
-            self._expires[path] = time.monotonic() + STATE_TTL_S
-        return self._cache.get(path, "unknown")
+        item = self._items.get(path)
+        if item is None:
+            if len(self._items) >= self._items_max:
+                self._forget_closed()
+            item = self._items[path] = Item(file.get_uri(), "")
+        now = time.monotonic()
+        # Looked up each time: the roots may not have been known the first one.
+        item.sidecar = "" if file.is_directory() else _sidecar_for(path)
+        disk = item.on_disk()
+        if disk is not None and (disk != item.marked_as
+                                 or now - item.marked >= STATE_TTL_S):
+            self._mark(path, item, disk)
+        item.shown = _merged(item.engine, disk)
+        if now - item.asked >= STATE_TTL_S:
+            self._ask([path])
+        return item.shown
 
-    def invalidate(self, paths: list[str]) -> None:
-        """Drop cached states, so the next redraw asks again.
+    def _mark(self, path: str, item: Item, disk: str | None) -> None:
+        try:
+            if _keep_from_downloading(item.uri, path, disk):
+                item.marked, item.marked_as = time.monotonic(), disk
+                self._unmarked.pop(path, None)
+                return
+        except OSError:
+            self._unmarked.pop(path, None)
+            return
+        self._unmarked[path] = None
+        self._later("mark", int(STALL_S * 1000) + 100, self._mark_missed)
 
-        Nautilus keeps what it was last told until an extension calls
-        ``invalidate_extension_info()``, so a file that finished uploading keeps
-        its syncing emblem forever without this.
-        """
+    def _mark_missed(self) -> None:
+        """Try again the files the mount had no answer for."""
+        for path in list(self._unmarked):
+            item = self._items.get(path)
+            if item is None:
+                del self._unmarked[path]
+                continue
+            self._mark(path, item, item.on_disk())
+            if path in self._unmarked:
+                break                   # still stalled; `_mark` set the timer
+
+    def _forget_closed(self) -> None:
+        """Drop the files Nautilus no longer has."""
+        for path, item in list(self._items.items()):
+            if Nautilus.FileInfo.lookup_for_uri(item.uri) is None:
+                del self._items[path]
+        self._items_max = max(ITEMS_MAX, 2 * len(self._items))
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # Asking the engine
+    # ═════════════════════════════════════════════════════════════════════════
+
+    def _ask(self, paths: Any) -> None:
+        """Ask about these soon, together. Without an engine, not at all:
+        `_opened` asks about everything once there is one."""
+        if not self._link.is_open:
+            return
         for path in paths:
-            self._cache.pop(path, None)
-            self._expires.pop(path, None)
+            self._want.pop(path, None)
+            self._want[path] = None
+        if self._want and not self._link.busy:
+            self._later("ask", GATHER_MS, self._ask_now)
+
+    def _ask_now(self) -> None:
+        if self._link.busy or not self._link.is_open:
+            return
+        batch: list[str] = []
+        while self._want and len(batch) < BATCH_MAX:
+            path = self._want.popitem()[0]      # the folder on screen first
+            item = self._items.get(path)
+            if item is not None:
+                item.asked = time.monotonic()
+                batch.append(path)
+        if batch:
+            self._link.ask(batch)
+
+    def _opened(self, root: str) -> None:
+        self._root = root
+        for uri in self._unplaced:
+            file = Nautilus.FileInfo.lookup_for_uri(uri)
+            if file is not None and self._root_of(_path_of(file)):
+                file.invalidate_extension_info()
+        self._unplaced.clear()
+        self._want.clear()
+        self._changed(["/"])
+
+    def _answered(self, states: dict) -> None:
+        """Take a batch in, and redraw only what it changed."""
+        for path, engine in states.items():
+            item = self._items.get(path)
+            if item is None:
+                continue
+            if engine != "unknown":     # "unknown" is no news, not news
+                item.engine = engine
+            state = _merged(item.engine, item.on_disk())
+            if state != item.shown:
+                item.tries = 0
+                file = Nautilus.FileInfo.lookup_for_uri(item.uri)
+                if file is None:
+                    del self._items[path]
+                    continue
+                file.invalidate_extension_info()
+            if state in PASSING and item.tries < POLL_TRIES:
+                self._later("poll", POLL_S * 1000, self._poll)
+        if self._want:
+            self._later("ask", 0, self._ask_now)
+
+    def _poll(self) -> None:
+        """Ask again about what is on its way to another state."""
+        passing = [(path, item) for path, item in self._items.items()
+                   if item.shown in PASSING and item.tries < POLL_TRIES]
+        paths = []
+        for path, item in passing[-2 * BATCH_MAX:]:
+            if Nautilus.FileInfo.lookup_for_uri(item.uri) is None:
+                del self._items[path]
+                continue
+            item.tries += 1
+            paths.append(path)
+        self._ask(paths)
+
+    def _changed(self, paths: list[str]) -> None:
+        """Something about these, or inside them, is not what it was."""
+        self._stale.update(paths)
+        self._later("stale", SETTLE_MS, self._ask_stale)
+
+    def _ask_stale(self) -> None:
+        stale, self._stale = self._stale, set()
+        self._forget_closed()
+        everything = "/" in stale
+        found = [path for path in self._items
+                 if everything or any(path == top or path.startswith(top + "/")
+                                      for top in stale)]
+        for path in found:
+            self._items[path].tries = 0
+        self._ask(found)
 
     # ═════════════════════════════════════════════════════════════════════════
     # ColumnProvider
@@ -495,80 +775,84 @@ class OneDriveUIProvider(GObject.GObject,
     # ═════════════════════════════════════════════════════════════════════════
 
     def get_file_items(self, *args: Any) -> tuple:
-        """The context submenu for a selection.
+        """The menu for a selection. Called every time the selection changes.
 
         The signature is deliberately ``*args``: Nautilus 4 passes ``(files)``
         and Nautilus 3 passed ``(window, files)``. Declaring the wrong arity
         makes the menu silently not appear, which is indistinguishable from the
         extension not being installed.
         """
-        files = [f for f in (args[-1] if args else None) or [] if _path_of(f)]
-        paths = [_path_of(f) for f in files]
-        if not paths:
+        try:
+            return self._menu((args[-1] if args else None) or [])
+        except Exception:  # noqa: BLE001 - Nautilus must never see a traceback
             return ()
-        freeable = [f for f in files if self._can_free(f)]
-        if not freeable:
-            return (self._submenu(paths, files),)
-        return (self._item(*FREE_ITEM, [_path_of(f) for f in freeable], freeable),
-                self._submenu(paths, files))
-
-    def _can_free(self, file: Any) -> bool:
-        path = _path_of(file)
-        if file.is_directory():
-            return bool(_sidecar_for(path))
-        return self._state_of(path) in FREEABLE
 
     def get_background_items(self, *args: Any) -> tuple:
         """The menu for the folder background.
 
-        **Called with an empty list**, not with the folder and not with
-        ``None``. Indexing ``files[0]`` here is the single most common way a
-        Nautilus Python extension takes the file manager's menu down with it.
+        Some versions pass **an empty list** and not the folder. Indexing
+        ``files[0]`` here is the single most common way a Nautilus Python
+        extension takes the file manager's menu down with it.
         """
-        candidates = args[-1] if args else None
-        if isinstance(candidates, (list, tuple)):
-            # An empty list is the documented, normal case: there is no
-            # selection to act on, so there is nothing to offer.
+        folder = args[-1] if args else None
+        if folder is None or isinstance(folder, (list, tuple)):
             return ()
-        path = _path_of(candidates) if candidates is not None else ""
-        if not path:
+        return self.get_file_items([folder])
+
+    def _menu(self, files: Any) -> tuple:
+        chosen = []
+        for file in files:
+            path = _path_of(file)
+            root = self._root_of(path) if path else ""
+            if not root:
+                return ()               # OneDrive has no say in this selection
+            chosen.append((path, root, file.is_directory()))
+        if not chosen:
             return ()
-        return (self._submenu([path], [candidates]),)
+        if not self._link.open():
+            return (Nautilus.MenuItem(name="OneDriveUI::menu",
+                                      label=NOT_RUNNING_LABEL, sensitive=False),)
 
-    def _item(self, action: str, label: str, paths: list[str],
-              files: list[Any]) -> Any:
-        item = Nautilus.MenuItem(name=f"OneDriveUI::{action}", label=label)
-        item.connect("activate", self._on_activate, action, list(paths),
-                     list(files))
-        return item
+        states = {path: self._items[path].shown if path in self._items else "unknown"
+                  for path, _root, _is_dir in chosen}
+        paths = list(states)
+        whole = any(path == root for path, root, _is_dir in chosen)
+        freeable = [path for path, _root, is_dir in chosen
+                    if is_dir or states[path] in FREEABLE]
+        entries = []
+        for action, label in MENU_ITEMS:
+            if action == "pin" and all(s == "pinned" for s in states.values()):
+                action, label = UNPIN_ITEM
+            if action == "stop_syncing_item" and whole:
+                continue                # that would be all of OneDrive
+            entries.append(self._item(action, label, paths))
 
-    def _submenu(self, paths: list[str], files: list[Any]) -> Any:
         top = Nautilus.MenuItem(name="OneDriveUI::menu", label="OneDrive",
                                 tip="OneDrive actions")
         submenu = Nautilus.Menu()
         top.set_submenu(submenu)
-        for action, label in MENU_ITEMS:
-            submenu.append_item(self._item(action, label, paths, files))
-        return top
+        for entry in entries:
+            submenu.append_item(entry)
+        if not freeable:
+            return (top,)
+        return (self._item(*FREE_ITEM, freeable), top)
 
-    def _on_activate(self, _item: Any, action: str, paths: list[str],
-                     files: list[Any]) -> None:
+    def _item(self, action: str, label: str, paths: list[str]) -> Any:
+        item = Nautilus.MenuItem(name=f"OneDriveUI::{action}", label=label)
+        item.connect("activate", self._on_activate, action, paths)
+        return item
+
+    def _on_activate(self, _item: Any, action: str, paths: list[str]) -> None:
         """Hand the action to the engine, which runs it through ``do()``.
 
         Nothing is performed here. The extension has no guards, no database and
         no knowledge of invariants; it is a menu, and the one place that decides
         whether an action is safe is the Supervisor.
         """
-        _client().do(action, paths)
-        for delay in REFRESH_AFTER_MS:
-            GLib.timeout_add(delay, self._look_again, paths, files)
+        if self._link.do(action, paths):
+            for delay in REFRESH_AFTER_MS:
+                GLib.timeout_add(delay, self._look_again, paths)
 
-    def _look_again(self, paths: list[str], files: list[Any]) -> bool:
-        """Ask for fresh emblems, for the items and what is inside them."""
-        stale = [known for known in self._cache
-                 if any(known == path or known.startswith(path + "/")
-                        for path in paths)]
-        self.invalidate(stale)
-        for file in files:
-            file.invalidate_extension_info()
+    def _look_again(self, paths: list[str]) -> bool:
+        self._changed(paths)
         return False                    # once

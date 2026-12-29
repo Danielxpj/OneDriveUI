@@ -47,7 +47,10 @@ Python 3.14 + PySide6 6.11.2 (instalación de sistema, sin venv).
   todos se arreglan a la segunda. Se cierra cuando el fichero se sube, se mueve o se borra.
 - **Lo que el propio rclone expulsa de la caché no se vuelve a descargar**, aunque esté fijado:
   `RepinWatcher.on_log_lines()` no está conectado al diario. Lo que quedó a medias sí se reanuda al arrancar.
-- **Nautilus puede congelar la ventana unos segundos** al abrir una carpeta mientras él arranca.
+- **Si el montaje se atasca justo al abrir una carpeta nueva**, la extensión de Nautilus ya no espera (0,2 s como
+  mucho), y Nautilus puede descargar ficheros de esa carpeta para dibujar sus miniaturas.
+- **"View online" abre la página de planes de pago de Microsoft**, no el elemento: `Supervisor._do_open_web()` ignora
+  `rel_path`.
 
 ---
 

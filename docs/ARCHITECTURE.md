@@ -930,7 +930,7 @@ file it came from.
 
 | Path | Responsibility | Public API |
 |---|---|---|
-| `onedriveui/ext/nautilus_onedriveui.py` | The Nautilus 4.1 extension. **stdlib + `gi` ONLY** — the loader dlopens the system `libpython3.14.so.1.0` and cannot see our venv **[V]**. `update_file_info` is **synchronous** off an in-memory cache (`Nautilus.OperationHandle` cannot be constructed from Python **[V]**), refreshed over the IPC socket, with live refresh via `FileInfo.invalidate_extension_info()` | `OneDriveUIExtension` implementing `InfoProvider`, `ColumnProvider`, `MenuProvider`, `PropertiesModelProvider` |
+| `onedriveui/ext/nautilus_onedriveui.py` | The Nautilus 4.1 extension. **stdlib + `gi` ONLY** — the loader dlopens the system `libpython3.14.so.1.0` and cannot see our venv **[V]**. `update_file_info` answers at once from memory and rclone's sidecars; the engine is asked in batches over one non-blocking connection on the GLib loop, and `FileInfo.invalidate_extension_info()` redraws what changed. Python threads do not run between calls, and `update_file_info_full` gets a null or stale `OperationHandle` **[V]** | `OneDriveUIExtension` implementing `InfoProvider`, `ColumnProvider`, `MenuProvider`, `PropertiesModelProvider` |
 | `onedriveui/ext/install.py` | Install/remove the extension, the hicolor status+emblem SVGs, `gtk4-update-icon-cache`, and the "restart Nautilus" prompt (it does not hot-reload **[V]**) | `install()`, `uninstall()`, `installed()`, `restart_nautilus()` |
 | `onedriveui/compose/build.py` | Makes one account's services, in order, and wires them together | `build_engine()` |
 | `onedriveui/compose/engine.py` | One account's services, up and down | `Engine`: `bring_up()`, `attach_live()`, `stop()`; `LIVE_POLLERS` |
